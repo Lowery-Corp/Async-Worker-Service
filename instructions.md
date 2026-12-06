@@ -1,16 +1,21 @@
-crud-endpoint: https://dscrapyard.johnmgrubbs.io/docs
-auth-endpoint: https://auth.johnmgrubbs.io/docs
+# Async Worker Service Instructions
 
+This is a private service. Do not add public proxy routes or expose credentials.
 
-Get the authtoken from the auth-endpoint and use it to authenticate the request to the crud-endpoint.
-Then, update the task to return the retrieved jobs in the response.
+## API authentication
 
-TASK: Update the worker task @celery_app.task(name="tasks.file_tasks.process_document")
-    to retrieve the jobs from the database using the crud-endpoint.
+Internal callers send a Vaults bearer token:
 
-Step 1:
-    Create a function that gets the authtoken from the auth-endpoint. This function should make a request to the auth-endpoint with the necessary credentials and return the authtoken.
+```text
+Authorization: Bearer <token>
+```
 
-Step 2:
-    Create a function that retrieves the jobs from the crud-endpoint. This function should take the authtoken as an argument and make a request to the crud-endpoint to retrieve the jobs. The function should return the retrieved jobs.
+The API validates it with the configured Vaults `GET /api/v1/auth/me` endpoint. Never store or log the token.
 
+## Adding a task
+
+Use the stable task registry described in `docs/adding-a-task.md`. Do not expose Celery task names directly. Every task needs a typed input model, a handler, progress checkpoints, cooperative cancellation checks, tests, and documentation.
+
+## Database
+
+Task metadata uses PostgreSQL. Run Alembic migrations with `alembic upgrade head`; do not edit the database schema manually or auto-migrate production from application import code.
