@@ -3,7 +3,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from auth.dependencies import get_auth_token
 from helpers.dependencies import logger
 from repositories.process_documents import (
     build_file_chunks,
@@ -59,6 +58,7 @@ def set_job_status(
     required: bool = True,
 ) -> None:
     try:
+        status = {"chunking": "chunked", "embedding": "processing", "error": "failed"}.get(status, status)
         update_job_status(job_id=str(job_id), new_status=status, auth_token=auth_token)
     except Exception:
         if required:
@@ -102,7 +102,7 @@ def set_file_status(
 
 def mark_file_error(user_file_id: int | str | uuid.UUID, auth_token: str) -> None:
     try:
-        set_file_status(user_file_id=user_file_id, status="error", auth_token=auth_token)
+        set_file_status(user_file_id=user_file_id, status="failed", auth_token=auth_token)
     except Exception:
         logger.exception(
             "Failed to mark file as error",
@@ -127,6 +127,14 @@ def process_file_job(
     if not storage_key:
         raise ValueError(f"Job {job_uuid} is missing storage_key")
 
+    file_status_id = user_file_id if user_file_id is not None else file_uuid
+    set_file_status(
+        user_file_id=file_status_id,
+        status="processing",
+        auth_token=auth_token,
+        required=False,
+    )
+
     set_job_status(job_id=job_uuid, status="queued", auth_token=auth_token)
     set_job_status(job_id=job_uuid, status="processing", auth_token=auth_token, required=False)
 
@@ -142,8 +150,7 @@ def process_file_job(
             f"Failed to push chunks for job {job_uuid}: {create_status.get('error')}"
         )
 
-    file_status_id = user_file_id if user_file_id is not None else file_uuid
-    set_file_status(user_file_id=file_status_id, status="ready", auth_token=auth_token)
+    set_file_status(user_file_id=file_status_id, status="complete", auth_token=auth_token)
     set_job_status(job_id=job_uuid, status="chunked", auth_token=auth_token)
 
     return {
@@ -153,7 +160,7 @@ def process_file_job(
         "storage_key": storage_key,
         "chunk_count": len(new_chunks),
         "token_count": parsed_file.get("token_count", 0),
-        "final_status": "chunked",
+        "final_status": "complete",
     }
 
 
@@ -164,8 +171,8 @@ def remote_trigger(
     storage_key: str,
     user_id: uuid.UUID | str,
     file_job_id: uuid.UUID | str,
+    auth_token: str,
 ) -> dict[str, Any]:
-    auth_token = ""
     job_uuid: uuid.UUID | None = None
     file_uuid: uuid.UUID | None = None
     user_file_id: int | None = None
@@ -174,7 +181,8 @@ def remote_trigger(
         job_uuid = normalize_uuid(file_job_id, "file_job_id")
         file_uuid = normalize_uuid(file_id, "file_id")
         user_uuid = normalize_uuid(user_id, "user_id")
-        auth_token = get_auth_token()
+        if not auth_token:
+            raise ValueError("auth_token is required")
 
         current_job = retrieve_job(job_id=str(job_uuid), auth_token=auth_token)
         user_file_id = current_job.user_file_id
@@ -186,7 +194,7 @@ def remote_trigger(
                 "triggered_at": utc_now(),
                 "file_id": str(file_uuid),
                 "file_job_id": str(job_uuid),
-                "final_status": current_job.status,
+                "final_status": "complete",
                 "skipped": True,
             }
 
@@ -247,7 +255,7 @@ def process_document(self: Any) -> dict[str, Any]:
                     "file_job_id": str(job.job_id),
                     "storage_key": job.storage_key,
                     "message": str(exc),
-                    "final_status": "error",
+                    "final_status": "failed",
                 }
             )
 

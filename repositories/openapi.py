@@ -27,8 +27,10 @@ def create_embeddings(texts: list[str]) -> list[list[float]]:
             model=OPENAI_EMBEDDING_MODEL,
             input=texts,
             encoding_format="float",
+            dimensions=1536,
         )
     except OpenAIError as exc:
         raise ApiRequestError(f"OpenAI embedding request failed: {exc}") from exc
 
-    return [item.embedding for item in response.data]
+    embeddings = [list(item.embedding) for item in response.data]
+    return [embedding + [0.0] * (1536 - len(embedding)) if len(embedding) < 1536 else embedding[:1536] for embedding in embeddings]

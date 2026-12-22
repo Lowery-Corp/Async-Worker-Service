@@ -1,69 +1,93 @@
 services:
+  api:
+    build: .
+    working_dir: /app
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+    env_file: [.env]
+    environment:
+      TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
+      CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
+      CELERY_RESULT_BACKEND: rpc://
+      AUTH_API_URL: ${AUTH_API_URL}
+      AUTH_ME_PATH: ${AUTH_ME_PATH:-/api/v1/auth/me}
+    ports:
+      - "${API_BIND_ADDRESS:-100.79.167.31}:${API_PORT:-8001}:8000"
+    depends_on:
+      postgres: {condition: service_healthy}
+      offload-task-broker: {condition: service_healthy}
+    restart: always
+
   worker:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
     working_dir: /app
     command: celery -A worker.worker:celery_app worker --loglevel=info
-    restart: always
-    depends_on:
-      offload-task-broker:
-        condition: service_healthy
-    env_file:
-      - .env
+    env_file: [.env]
     environment:
-      CELERY_BROKER_URL: amqp://offload:offload@offload-task-broker:5672//
+      TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
+      CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
       CELERY_RESULT_BACKEND: rpc://
+    depends_on:
+      postgres: {condition: service_healthy}
+      offload-task-broker: {condition: service_healthy}
+    restart: always
 
   beat:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
     working_dir: /app
     command: celery -A worker.beat:celery_app beat --loglevel=info
-    restart: always
-    env_file:
-      - .env
+    env_file: [.env]
+    environment:
+      TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
+      CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
+      CELERY_RESULT_BACKEND: rpc://
     depends_on:
-      offload-task-broker:
-        condition: service_healthy
-    volumes:
-      - celery-beat-data:/app/celerybeat
+      postgres: {condition: service_healthy}
+      offload-task-broker: {condition: service_healthy}
+    volumes: [celery-beat-data:/app/celerybeat]
+    restart: always
 
   flower:
-    build:
-      context: .
-      dockerfile: Dockerfile
+    build: .
     working_dir: /app
     command: celery -A worker.celery_app flower --port=5555
-    env_file:
-      - .env
-    ports:
-      - "5555:5555"
+    env_file: [.env]
+    environment:
+      CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
+    ports: ["127.0.0.1:5555:5555"]
     depends_on:
-      offload-task-broker:
-        condition: service_healthy
+      offload-task-broker: {condition: service_healthy}
     restart: always
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: offload
+      POSTGRES_PASSWORD: ${TASK_DB_PASSWORD}
+      POSTGRES_DB: offload_tasks
+    volumes: [task-postgres-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -U offload -d offload_tasks"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
 
   offload-task-broker:
     image: rabbitmq:3.13-management
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "100.79.167.31:5672:5672"
+      - "127.0.0.1:15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: offload
-      RABBITMQ_DEFAULT_PASS: offload
-    volumes:
-      - offload-task-broker:/var/lib/rabbitmq
-    env_file:
-      - .env
-    restart: always
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_PASSWORD}
+    volumes: [offload-task-broker:/var/lib/rabbitmq]
     healthcheck:
-      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      test: [CMD, rabbitmq-diagnostics, -q, ping]
       interval: 10s
       timeout: 5s
-      retries: 3
+      retries: 10
+    restart: always
 
 volumes:
   offload-task-broker:
+  task-postgres-data:
   celery-beat-data:

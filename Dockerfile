@@ -5,6 +5,7 @@ WORKDIR /app
 # Prevent Python from writing .pyc files and force logs to flush
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1
+ENV PYTHONPATH=/app
 
 # Install system dependencies if needed
 RUN apt-get update && apt-get install -y --no-install-recommends \
