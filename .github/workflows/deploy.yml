@@ -15,6 +15,9 @@ concurrency:
 jobs:
   validate:
     runs-on: ubuntu-latest
+    environment: build and deploy
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
 
     steps:
       - name: Checkout repository
