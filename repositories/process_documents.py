@@ -26,6 +26,12 @@ CLAIMABLE_STATUSES = ("pending")
 SCRAPPYS_SCRAPYARD_URL = os.getenv("SCRAPPYS_SCRAPYARD_URL", None)
 FILE_JOBS_PATH = os.getenv("FILE_JOBS_PATH", "/api/v1/file-jobs")
 FILES_PATH = os.getenv("FILES_PATH", "/api/v1/files")
+FILE_CHUNKS_PATH = os.getenv("FILE_CHUNKS_PATH", "/api/v1/data/file-chunks")
+SCRAPPY_COOKIE_NAME = os.getenv("SCRAPPY_COOKIE_NAME", "lowery_corp_access_token")
+
+
+def auth_headers(auth_token: str) -> dict[str, str]:
+    return {"Cookie": f"{SCRAPPY_COOKIE_NAME}={auth_token}"}
 
 # file parsing and chunking settings
 ENCODING_NAME = "cl100k_base"
@@ -58,7 +64,7 @@ def retrieve_jobs(auth_token: str) -> list[FileJob]:
         }
     )
     url = f"{join_url(scrappyard_url, file_jobs_path)}?{query}"
-    headers = {"Cookie": f"access_token={auth_token}"}
+    headers = auth_headers(auth_token)
     payload: list[dict[str, Any]] = request_json(method="GET", url=url, headers=headers)[0]
 
     jobs = [FileJob(**job) for job in payload]
@@ -70,7 +76,7 @@ def retrieve_jobs(auth_token: str) -> list[FileJob]:
 def retrieve_job(job_id: str, auth_token: str) -> FileJob:
     scrappyard_url, file_jobs_path = require_scrappyard_config()
     url = join_url(scrappyard_url, f"{file_jobs_path}/{job_id}")
-    headers = {"Cookie": f"access_token={auth_token}"}
+    headers = auth_headers(auth_token)
     response = request_json(method="GET", url=url, headers=headers)
     return FileJob(**response[0])
 
@@ -79,7 +85,7 @@ def update_job_status(job_id: str, new_status: str, auth_token: str) -> FileJob:
     scrappyard_url, file_jobs_path = require_scrappyard_config()
     url = join_url(scrappyard_url, f"{file_jobs_path}/{job_id}")
 
-    headers = {"Cookie": f"access_token={auth_token}"}
+    headers = auth_headers(auth_token)
     payload = {"status": new_status}
     response = request_json(method="PATCH", url=url, headers=headers, body=payload)
     updated_job = FileJob(**response[0])
@@ -96,7 +102,7 @@ def update_file_status(user_file_id: str, new_status: str, auth_token: str) -> d
     scrappyard_url, _ = require_scrappyard_config()
     url = join_url(scrappyard_url, f"{FILES_PATH}/{user_file_id}")
 
-    headers = {"Cookie": f"access_token={auth_token}"}
+    headers = auth_headers(auth_token)
     payload = {"status": new_status}
     response = request_json(method="PATCH", url=url, headers=headers, body=payload)
     updated_file = response[0]
@@ -271,8 +277,8 @@ def push_chunks(new_chunks: list[FileChunkCreate], auth_token: str) -> dict[str,
         try:
             request_json(
                 method="POST",
-                url=join_url(scrappyard_url, "/api/v1/file-chunks"),
-                headers={"Cookie": f"access_token={auth_token}"},
+                url=join_url(scrappyard_url, FILE_CHUNKS_PATH),
+                headers=auth_headers(auth_token),
                 body=chunk.model_dump(),
             )
         except ApiRequestError as exc:

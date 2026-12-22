@@ -1,6 +1,6 @@
 from __future__ import annotations
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urljoin
 import httpx
@@ -11,6 +11,7 @@ class AuthenticatedActor:
     user_id: str
     username: str
     is_admin: bool = False
+    token: str = field(default="", repr=False)
 
 def _auth_url() -> str:
     base = os.getenv("AUTH_API_URL", "https://auth.johnmgrubbs.io")
@@ -19,7 +20,7 @@ def _auth_url() -> str:
 
 def authenticate_token(token: str) -> AuthenticatedActor:
     try:
-        response = httpx.get(_auth_url(), headers={"Authorization": f"Bearer {token}"}, timeout=float(os.getenv("AUTH_TIMEOUT_SECONDS", "5")))
+        response = httpx.post(_auth_url(), headers={"token": token}, timeout=float(os.getenv("AUTH_TIMEOUT_SECONDS", "5")))
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=503, detail="Authentication service unavailable") from exc
     if response.status_code in (401, 403):
@@ -34,4 +35,4 @@ def authenticate_token(token: str) -> AuthenticatedActor:
     username = payload.get("username", payload.get("email"))
     if user_id is None or not username:
         raise HTTPException(status_code=503, detail="Authentication service returned incomplete identity")
-    return AuthenticatedActor(str(user_id), str(username), bool(payload.get("is_admin", False)))
+    return AuthenticatedActor(str(user_id), str(username), bool(payload.get("is_admin", False)), token)

@@ -9,7 +9,7 @@ class FileChunkCreate(BaseModel):
     chunk_text: str
     embedding: list[float]
     token_count: int
-    embedding_status: str = "competed"
+    embedding_status: str = "complete"
 
 
 class FileChunkUpdate(BaseModel):

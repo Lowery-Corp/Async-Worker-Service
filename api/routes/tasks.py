@@ -61,7 +61,10 @@ def submit_task(
 ):
     with get_session() as session:
         try:
-            task = create_task(session, actor, request.task_type, request.input, idempotency_key)
+            task_input = dict(request.input)
+            if request.task_type == "documents.process":
+                task_input["auth_token"] = actor.token
+            task = create_task(session, actor, request.task_type, task_input, idempotency_key)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Unknown task type: {exc.args[0]}") from exc
         if task.status == TaskStatus.QUEUED and not task.celery_task_id:

@@ -43,6 +43,7 @@ def get_auth_token() -> str:
     login_body = {
         "email": username,
         "password": password,
+        "internal": True,
     }
 
     errors: list[str] = []

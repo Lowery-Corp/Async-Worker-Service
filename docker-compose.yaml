@@ -20,7 +20,7 @@ services:
   worker:
     build: .
     working_dir: /app
-    command: sh -c "alembic upgrade head && celery -A worker.worker:celery_app worker --loglevel=info"
+    command: celery -A worker.worker:celery_app worker --loglevel=info
     env_file: [.env]
     environment:
       TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
@@ -34,7 +34,7 @@ services:
   beat:
     build: .
     working_dir: /app
-    command: sh -c "alembic upgrade head && celery -A worker.beat:celery_app beat --loglevel=info"
+    command: celery -A worker.beat:celery_app beat --loglevel=info
     env_file: [.env]
     environment:
       TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
@@ -74,7 +74,7 @@ services:
   offload-task-broker:
     image: rabbitmq:3.13-management
     ports:
-      - "127.0.0.1:5672:5672"
+      - "100.79.167.31:5672:5672"
       - "127.0.0.1:15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: offload

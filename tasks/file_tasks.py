@@ -3,7 +3,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any
 
-from auth.dependencies import get_auth_token
 from helpers.dependencies import logger
 from repositories.process_documents import (
     build_file_chunks,
@@ -59,6 +58,7 @@ def set_job_status(
     required: bool = True,
 ) -> None:
     try:
+        status = {"chunking": "chunked", "embedding": "processing", "error": "failed"}.get(status, status)
         update_job_status(job_id=str(job_id), new_status=status, auth_token=auth_token)
     except Exception:
         if required:
@@ -171,8 +171,8 @@ def remote_trigger(
     storage_key: str,
     user_id: uuid.UUID | str,
     file_job_id: uuid.UUID | str,
+    auth_token: str,
 ) -> dict[str, Any]:
-    auth_token = ""
     job_uuid: uuid.UUID | None = None
     file_uuid: uuid.UUID | None = None
     user_file_id: int | None = None
@@ -181,7 +181,8 @@ def remote_trigger(
         job_uuid = normalize_uuid(file_job_id, "file_job_id")
         file_uuid = normalize_uuid(file_id, "file_id")
         user_uuid = normalize_uuid(user_id, "user_id")
-        auth_token = get_auth_token()
+        if not auth_token:
+            raise ValueError("auth_token is required")
 
         current_job = retrieve_job(job_id=str(job_uuid), auth_token=auth_token)
         user_file_id = current_job.user_file_id
