@@ -1,18 +1,49 @@
-name: Build and Deploy
+name: Build and Deploy Async Worker
 
 on:
   push:
     branches:
       - main
 
+permissions:
+  contents: read
+
+concurrency:
+  group: async-worker-production
+  cancel-in-progress: true
+
 jobs:
-  build-and-deploy:
+  validate:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: python -m pip install --disable-pip-version-check -r requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+  build-image:
+    needs: validate
     runs-on: ubuntu-latest
     environment: build and deploy
 
     steps:
-      - name: Checkout repo
+      - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Log in to Docker Hub
         uses: docker/login-action@v3
@@ -33,6 +64,17 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/offload-tasks:latest
             ${{ secrets.DOCKERHUB_USERNAME }}/offload-tasks:${{ github.sha }}
 
+  deploy:
+    needs: build-image
+    runs-on: ubuntu-latest
+    environment: build and deploy
+
+    steps:
+      - name: Checkout deployment files
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
       - name: Connect GitHub Actions to Tailscale
         uses: tailscale/github-action@v3
         with:
@@ -40,19 +82,44 @@ jobs:
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
 
-      - name: Deploy on server over Tailscale
-        uses: appleboy/ssh-action@v1.2.0
+      - name: Copy Compose deployment file
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: 22
+          source: docker-compose.yaml
+          target: /home/${{ secrets.SERVER_USER }}/offload-tasks
+          overwrite: true
+
+      - name: Deploy on server over Tailscale
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          IMAGE_TAG: ${{ github.sha }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,SERVER_USER,IMAGE_TAG
           script: |
-            docker pull ${{ secrets.DOCKERHUB_USERNAME }}/offload-tasks:latest
+            set -eu
+            : "${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME secret is required}"
+            : "${DOCKERHUB_TOKEN:?DOCKERHUB_TOKEN secret is required}"
+            : "${SERVER_USER:?SERVER_USER secret is required}"
+            : "${IMAGE_TAG:?GitHub commit tag is required}"
+            cd "/home/${SERVER_USER}/offload-tasks"
+            test -f .env
 
-            cd /home/${{ secrets.SERVER_USER }}/offload-tasks || true
+            printf '%s' "$DOCKERHUB_TOKEN" | docker login \
+              --username "$DOCKERHUB_USERNAME" --password-stdin
 
-            docker compose down || true
-            docker compose up -d --build || true
-
-            docker image prune -f
+            export OFFLOAD_TASKS_IMAGE="${DOCKERHUB_USERNAME}/offload-tasks:${IMAGE_TAG}"
+            docker compose config --quiet
+            docker compose pull api worker beat flower
+            docker compose up -d --no-build --remove-orphans
+            docker compose ps
