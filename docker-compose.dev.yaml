@@ -1,7 +1,7 @@
 services:
   api:
     env_file: [.env.dev]
-    ports: ["100.92.3.100:8004:8000"]
+    ports: !override ["100.79.167.31:8004:8000"]
   worker:
     env_file: [.env.dev]
   beat:
@@ -15,7 +15,7 @@ services:
     volumes: [task-postgres-data-dev:/var/lib/postgresql/data]
   offload-task-broker:
     env_file: [.env.dev]
-    ports: !override ["100.92.3.100:5673:5672"]
+    ports: !override ["100.79.167.31:5673:5672"]
     volumes: [offload-task-broker-dev:/var/lib/rabbitmq]
 volumes:
   offload-task-broker-dev:

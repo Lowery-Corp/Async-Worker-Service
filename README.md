@@ -12,7 +12,10 @@ Private asynchronous task service for long-running work. Internal services submi
 - Celery worker and Beat: execution and scheduled maintenance
 - Flower: local/private monitoring only
 
-The API is published on the private development host at port `8001` by Compose. It is intentionally not added to the public domain-forward proxy.
+The regular Compose file publishes the API on the development node's Tailscale
+address, `100.79.167.31:8001`. The deploy override publishes it on the
+production node at `100.92.3.100:8001`.
+It is intentionally not added to the public domain-forward proxy.
 
 ## API flow
 
@@ -33,6 +36,26 @@ curl http://100.79.167.31:8001/health/ready
 ```
 
 The API, database, and broker are bound to private/local interfaces. Do not put `.env` under version control.
+
+## Production deployment
+
+The production node is `async-worker-node` (`100.92.3.100`). Its deployment
+uses both Compose files and an image tag built by CI. With the node's `.env`
+present, a manual run looks like:
+
+```bash
+export OFFLOAD_TASKS_IMAGE=your-dockerhub-user/offload-tasks:your-commit-sha
+docker compose -f docker-compose.yaml -f docker-compose.deploy.yml config --quiet
+docker compose -f docker-compose.yaml -f docker-compose.deploy.yml pull api worker beat flower
+docker compose -f docker-compose.yaml -f docker-compose.deploy.yml up -d --no-build
+```
+
+The deploy override publishes the API on `100.92.3.100:8001` and RabbitMQ
+on `100.92.3.100:5672`. The deployment workflow copies both files and uses
+the commit tagged image built in CI.
+
+The development override publishes the API and RabbitMQ on
+`100.79.167.31:8004` and `100.79.167.31:5673` respectively.
 
 ## Existing document processing
 

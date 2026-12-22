@@ -88,11 +88,11 @@ jobs:
       - name: Copy Compose deployment file
         uses: appleboy/scp-action@v0.1.7
         with:
-          host: ${{ secrets.SERVER_HOST }}
+          host: 100.92.3.100
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: 22
-          source: docker-compose.yaml
+          source: docker-compose.yaml,docker-compose.deploy.yml
           target: /home/${{ secrets.SERVER_USER }}/offload-tasks
           overwrite: true
 
@@ -104,7 +104,7 @@ jobs:
           SERVER_USER: ${{ secrets.SERVER_USER }}
           IMAGE_TAG: ${{ github.sha }}
         with:
-          host: ${{ secrets.SERVER_HOST }}
+          host: 100.92.3.100
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: 22
@@ -122,7 +122,8 @@ jobs:
               --username "$DOCKERHUB_USERNAME" --password-stdin
 
             export OFFLOAD_TASKS_IMAGE="${DOCKERHUB_USERNAME}/offload-tasks:${IMAGE_TAG}"
-            docker compose config --quiet
-            docker compose pull api worker beat flower
-            docker compose up -d --no-build --remove-orphans
-            docker compose ps
+            COMPOSE_FILES="-f docker-compose.yaml -f docker-compose.deploy.yml"
+            docker compose $COMPOSE_FILES config --quiet
+            docker compose $COMPOSE_FILES pull api worker beat flower
+            docker compose $COMPOSE_FILES up -d --no-build --remove-orphans
+            docker compose $COMPOSE_FILES ps

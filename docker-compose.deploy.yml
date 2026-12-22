@@ -1,0 +1,8 @@
+services:
+  api:
+    ports: !override ["100.92.3.100:8001:8000"]
+
+  offload-task-broker:
+    ports: !override
+      - "100.92.3.100:5672:5672"
+      - "127.0.0.1:15672:15672"

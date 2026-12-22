@@ -78,7 +78,7 @@ services:
   offload-task-broker:
     image: rabbitmq:3.13-management
     ports:
-      - "100.79.167.31:5672:5672"
+      - "${API_BIND_ADDRESS:-100.79.167.31}:5672:5672"
       - "127.0.0.1:15672:15672"
     environment:
       RABBITMQ_DEFAULT_USER: offload
