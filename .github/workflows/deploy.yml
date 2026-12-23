@@ -20,7 +20,8 @@ jobs:
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
       LITE_LLM_BASE_URL: ${{ secrets.LITE_LLM_BASE_URL }}
       LITE_LLM_KEY: ${{ secrets.LITE_LLM_KEY }}
-
+      AUTH_API_URL: ${{ secrets.AUTH_API_URL }}
+      AUTH_ME_PATH: ${{ secrets.AUTH_ME_PATH }}
 
     steps:
       - name: Checkout repository
