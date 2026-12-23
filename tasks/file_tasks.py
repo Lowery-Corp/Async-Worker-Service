@@ -109,6 +109,20 @@ def mark_file_error(user_file_id: int | str | uuid.UUID, auth_token: str) -> Non
         )
 
 
+def start_job(job_id: uuid.UUID, auth_token: str) -> None:
+    current_status = retrieve_job(job_id=str(job_id), auth_token=auth_token).status
+    if current_status == "pending":
+        set_job_status(job_id=job_id, status="queued", auth_token=auth_token)
+        current_status = "queued"
+    if current_status == "queued":
+        set_job_status(job_id=job_id, status="running", auth_token=auth_token)
+        current_status = "running"
+    if current_status == "running":
+        set_job_status(job_id=job_id, status="processing", auth_token=auth_token)
+    elif current_status != "processing":
+        raise ValueError(f"Cannot process job {job_id} in status {current_status}")
+
+
 def process_file_job(
     *,
     file_id: uuid.UUID | str,
@@ -117,6 +131,7 @@ def process_file_job(
     storage_key: str,
     auth_token: str,
     user_file_id: int | str | uuid.UUID | None = None,
+    embedding_model: str | None = None,
 ) -> dict[str, Any]:
     file_uuid = normalize_uuid(file_id, "file_id")
     job_uuid = normalize_uuid(file_job_id, "file_job_id")
@@ -126,6 +141,8 @@ def process_file_job(
     if not storage_key:
         raise ValueError(f"Job {job_uuid} is missing storage_key")
 
+    start_job(job_id=job_uuid, auth_token=auth_token)
+
     file_status_id = user_file_id if user_file_id is not None else file_uuid
     set_file_status(
         user_file_id=file_status_id,
@@ -134,14 +151,11 @@ def process_file_job(
         required=False,
     )
 
-    set_job_status(job_id=job_uuid, status="queued", auth_token=auth_token)
-    set_job_status(job_id=job_uuid, status="processing", auth_token=auth_token, required=False)
-
     set_file_status(user_file_id=file_status_id, status="chunking", auth_token=auth_token, required=False)
     parsed_file = parse_file(bucket_name=bucket_name, storage_key=storage_key)
 
     set_file_status(user_file_id=file_status_id, status="embedding", auth_token=auth_token, required=False)
-    new_chunks = build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file)
+    new_chunks = build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file, embedding_model=embedding_model)
     create_status = push_chunks(new_chunks=new_chunks, auth_token=auth_token)
     if not create_status.get("ok"):
         raise RuntimeError(

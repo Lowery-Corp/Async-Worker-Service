@@ -29,6 +29,24 @@ FILE_JOBS_PATH = os.getenv("FILE_JOBS_PATH", "/api/v1/file-jobs")
 FILES_PATH = os.getenv("FILES_PATH", "/api/v1/files")
 FILE_CHUNKS_PATH = os.getenv("FILE_CHUNKS_PATH", "/api/v1/data/file-chunks")
 SCRAPPY_COOKIE_NAME = os.getenv("SCRAPPY_COOKIE_NAME", "lowery_corp_access_token")
+VISIBLE_FILE_STATUS_MAP = {
+    "uploaded": "uploaded",
+    "pending": "processing",
+    "queued": "processing",
+    "processing": "processing",
+    "running": "processing",
+    "cancellation_requested": "processing",
+    "chunking": "processing",
+    "embedding": "processing",
+    "succeeded": "complete",
+    "chunked": "complete",
+    "ready": "complete",
+    "complete": "complete",
+    "dispatch_failed": "failed",
+    "cancelled": "failed",
+    "error": "failed",
+    "failed": "failed",
+}
 
 
 def auth_headers(auth_token: str) -> dict[str, str]:
@@ -38,6 +56,7 @@ def auth_headers(auth_token: str) -> dict[str, str]:
 ENCODING_NAME = "cl100k_base"
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 120
+FILE_CHUNK_EMBEDDING_DIMENSIONS = 1536
 
 
 def require_scrappyard_config() -> tuple[str, str]:
@@ -109,7 +128,7 @@ def update_file_status(user_file_id: str, new_status: str, auth_token: str) -> d
     if (
         isinstance(updated_file, dict)
         and "status" in updated_file
-        and updated_file["status"] != new_status
+        and updated_file["status"] != VISIBLE_FILE_STATUS_MAP.get(new_status, new_status)
     ):
         raise RuntimeError(
             f"Expected file {user_file_id} to be {new_status}, got {updated_file['status']}"
@@ -229,6 +248,7 @@ def parse_file(
 def build_file_chunks(
     file_id: uuid.UUID,
     file_chunk_data: dict[str, Any],
+    embedding_model: str | None = None,
 ) -> list[FileChunkCreate]:
 
     raw_chunks = file_chunk_data.get("chunks")
@@ -249,19 +269,24 @@ def build_file_chunks(
             raise ValueError(f"Expected chunk content to be of type 'str', got {type(content)}")
         texts.append(content)
 
-    # embeddings = create_openai_embeddings(texts)
-    embeddings = create_local_embeddings(texts)
+    embeddings = create_local_embeddings(texts, embedding_model=embedding_model)
     if len(embeddings) != len(valid_chunks):
         raise RuntimeError("Embedding count did not match chunk count")
 
     file_chunks: list[FileChunkCreate] = []
     for chunk, embedding in zip(valid_chunks, embeddings):
+        if not embedding or len(embedding) > FILE_CHUNK_EMBEDDING_DIMENSIONS:
+            raise ValueError(
+                f"Embedding for chunk {chunk.get('chunk_index', 0)} has {len(embedding)} dimensions; "
+                f"expected 1 to {FILE_CHUNK_EMBEDDING_DIMENSIONS}"
+            )
+        padded_embedding = embedding + [0.0] * (FILE_CHUNK_EMBEDDING_DIMENSIONS - len(embedding))
         file_chunks.append(
             FileChunkCreate(
                 file_id=str(file_id),
                 chunk_index=chunk.get("chunk_index", 0),
                 chunk_text=chunk["content"],
-                embedding=embedding,
+                embedding=padded_embedding,
                 token_count=chunk.get("token_count", 0),
             )
         )
