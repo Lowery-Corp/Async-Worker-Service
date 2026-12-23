@@ -14,8 +14,8 @@ class AuthenticatedActor:
     token: str = field(default="", repr=False)
 
 def _auth_url() -> str:
-    base = os.getenv("AUTH_API_URL", "https://auth.johnmgrubbs.io")
-    path = os.getenv("AUTH_ME_PATH", "/api/v1/auth/me")
+    base = os.getenv("AUTH_API_URL")
+    path = os.getenv("AUTH_ME_PATH")
     return urljoin(base.rstrip("/") + "/", path.lstrip("/"))
 
 def authenticate_token(token: str) -> AuthenticatedActor:

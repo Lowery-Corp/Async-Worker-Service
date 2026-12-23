@@ -3,12 +3,11 @@ from __future__ import annotations
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
-from sqlalchemy.orm import Session
 
 from api.auth import AuthenticatedActor
 from api.dependencies import current_actor
 from api.schemas import ProgressResponse, TaskCreateRequest, TaskResponse, TaskTypeResponse
-from db.models import TaskStatus
+from db.models import TaskStatus, TaskRecord
 from db.session import get_session
 from repositories.tasks import get_task, update_status
 from services.task_service import create_task, mark_dispatch_failed
@@ -18,7 +17,7 @@ from worker.dispatch import dispatch_task
 router = APIRouter(prefix="/api/v1")
 
 
-def _response(task) -> TaskResponse:
+def _response(task: TaskRecord) -> TaskResponse:
     return TaskResponse(
         task_id=task.id,
         task_type=task.task_type,

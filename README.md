@@ -5,7 +5,7 @@ Private asynchronous task service for long-running work. Internal services submi
 ## Architecture
 
 - FastAPI: private task submission/status API
-- Vaults: bearer-token validation through `GET /api/v1/auth/me`
+- Vaults: bearer-token validation through `/api/v1/auth/me`
 - PostgreSQL: durable task metadata and progress
 - Alembic: database migration ownership
 - RabbitMQ: Celery broker
@@ -26,6 +26,14 @@ It is intentionally not added to the public domain-forward proxy.
 
 The first public task type is `documents.process`. See `docs/api.md` and `docs/adding-a-task.md`.
 
+## Authentication and privacy
+
+Internal callers send a Vaults token in the `Authorization: Bearer <token>`
+header. The API validates it through the configured Vaults
+`/api/v1/auth/me` endpoint. Keep tokens and service credentials out of logs,
+task results, and committed files. This service is private; do not add a public
+proxy route for it.
+
 ## Development
 
 ```bash
@@ -35,7 +43,13 @@ docker compose up -d --build
 curl http://100.79.167.31:8001/health/ready
 ```
 
+The development API mounts the local source tree and reloads when Python files
+change. Restart the API container once after updating the Compose file:
+`docker compose up -d --force-recreate api`.
+
 The API, database, and broker are bound to private/local interfaces. Do not put `.env` under version control.
+Apply schema migrations with `alembic upgrade head`; the API container runs
+this command on startup.
 
 ## Production deployment
 
@@ -53,9 +67,6 @@ docker compose -f docker-compose.yaml -f docker-compose.deploy.yml up -d --no-bu
 The deploy override publishes the API on `100.92.3.100:8001` and RabbitMQ
 on `100.92.3.100:5672`. The deployment workflow copies both files and uses
 the commit tagged image built in CI.
-
-The development override publishes the API and RabbitMQ on
-`100.79.167.31:8004` and `100.79.167.31:5673` respectively.
 
 ## Existing document processing
 

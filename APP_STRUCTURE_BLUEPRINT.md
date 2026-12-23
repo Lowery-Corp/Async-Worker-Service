@@ -21,7 +21,7 @@ A queued task may become `cancellation_requested` or `dispatch_failed`. A runnin
 
 ## Persistence
 
-PostgreSQL stores task UUID, stable task type, owner identity, validated input, bounded result/error data, progress, Celery task ID, idempotency key, and lifecycle timestamps. Tokens are never stored. Alembic owns the migration chain.
+PostgreSQL stores task UUID, stable task type, owner identity, validated input, bounded result/error data, progress, Celery task ID, idempotency key, and lifecycle timestamps. Tokens must not be stored. Alembic owns the migration chain: add a versioned migration for schema changes and apply it with `alembic upgrade head`. Do not edit the schema manually or create tables during application import.
 
 ## Extension contract
 

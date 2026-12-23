@@ -18,7 +18,7 @@ def create_embedding(text: str) -> list[float]:
     return create_embeddings([text])[0]
 
 
-def create_embeddings(texts: list[str]) -> list[list[float]]:
+def create_openai_embeddings(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
 

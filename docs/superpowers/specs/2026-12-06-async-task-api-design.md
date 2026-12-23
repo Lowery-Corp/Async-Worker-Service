@@ -158,7 +158,7 @@ Broker credentials come from environment configuration rather than hardcoded pla
 
 ## Documentation updates
 
-Update `README.md`, `APP_STRUCTURE_BLUEPRINT.md`, and `instructions.md`. Add `docs/api.md`, `docs/adding-a-task.md`, and safe environment examples. Documentation must describe the current API, task registry, persistence model, private deployment, Vaults authentication, and extension workflow.
+Update `README.md` and `APP_STRUCTURE_BLUEPRINT.md`. Add `docs/api.md`, `docs/adding-a-task.md`, and safe environment examples. Documentation must describe the current API, task registry, persistence model, private deployment, Vaults authentication, and extension workflow.
 
 ## Acceptance criteria
 

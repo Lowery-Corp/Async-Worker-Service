@@ -132,7 +132,7 @@
 ### Task 7: Documentation and final verification
 
 **Files:**
-- Modify: `README.md`, `APP_STRUCTURE_BLUEPRINT.md`, `instructions.md`
+- Modify: `README.md`, `APP_STRUCTURE_BLUEPRINT.md`
 - Create: `docs/api.md`, `docs/adding-a-task.md`, `.env.example`
 
 - [ ] Write documentation checks for required endpoint, task registry, auth, migration, and private-deployment claims.

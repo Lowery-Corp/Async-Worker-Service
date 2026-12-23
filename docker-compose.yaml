@@ -3,19 +3,19 @@ services:
     build: .
     image: ${OFFLOAD_TASKS_IMAGE:-offload-tasks:local}
     working_dir: /app
-    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    volumes:
+      - ./:/app
     env_file: [.env]
     environment:
       TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
       CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
       CELERY_RESULT_BACKEND: rpc://
-      AUTH_API_URL: ${AUTH_API_URL}
-      AUTH_ME_PATH: ${AUTH_ME_PATH:-/api/v1/auth/me}
     ports:
-      - "${API_BIND_ADDRESS:-100.79.167.31}:${API_PORT:-8001}:8000"
+      - "8001:8000"
     depends_on:
-      postgres: {condition: service_healthy}
-      offload-task-broker: {condition: service_healthy}
+      postgres: { condition: service_healthy }
+      offload-task-broker: { condition: service_healthy }
     restart: always
 
   worker:
@@ -29,8 +29,8 @@ services:
       CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
       CELERY_RESULT_BACKEND: rpc://
     depends_on:
-      postgres: {condition: service_healthy}
-      offload-task-broker: {condition: service_healthy}
+      postgres: { condition: service_healthy }
+      offload-task-broker: { condition: service_healthy }
     restart: always
 
   beat:
@@ -44,8 +44,8 @@ services:
       CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
       CELERY_RESULT_BACKEND: rpc://
     depends_on:
-      postgres: {condition: service_healthy}
-      offload-task-broker: {condition: service_healthy}
+      postgres: { condition: service_healthy }
+      offload-task-broker: { condition: service_healthy }
     volumes: [celery-beat-data:/app/celerybeat]
     restart: always
 
@@ -59,7 +59,7 @@ services:
       CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
     ports: ["127.0.0.1:5555:5555"]
     depends_on:
-      offload-task-broker: {condition: service_healthy}
+      offload-task-broker: { condition: service_healthy }
     restart: always
 
   postgres:

@@ -18,7 +18,8 @@ from schemas.api_request_errors import ApiRequestError
 from schemas.file_job import FileJob
 from schemas.file_chunk import FileChunkCreate
 from repositories.minio import get_file_from_minio
-from repositories.openapi import create_embeddings
+from repositories.openai import create_openai_embeddings
+from repositories.litellmProvider import create_local_embeddings
 
 
 JOB_BATCH_SIZE = int(os.getenv("FILE_JOB_BATCH_SIZE", "10"))
@@ -42,8 +43,6 @@ CHUNK_OVERLAP = 120
 def require_scrappyard_config() -> tuple[str, str]:
     if SCRAPPYS_SCRAPYARD_URL is None:
         raise RuntimeError("SCRAPPYS_SCRAPYARD_URL must be configured")
-    if FILE_JOBS_PATH is None:
-        raise RuntimeError("FILE_JOBS_PATH must be configured")
     return SCRAPPYS_SCRAPYARD_URL, FILE_JOBS_PATH
 
 
@@ -250,7 +249,8 @@ def build_file_chunks(
             raise ValueError(f"Expected chunk content to be of type 'str', got {type(content)}")
         texts.append(content)
 
-    embeddings = create_embeddings(texts)
+    # embeddings = create_openai_embeddings(texts)
+    embeddings = create_local_embeddings(texts)
     if len(embeddings) != len(valid_chunks):
         raise RuntimeError("Embedding count did not match chunk count")
 

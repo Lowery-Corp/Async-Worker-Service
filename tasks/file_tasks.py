@@ -58,7 +58,6 @@ def set_job_status(
     required: bool = True,
 ) -> None:
     try:
-        status = {"chunking": "chunked", "embedding": "processing", "error": "failed"}.get(status, status)
         update_job_status(job_id=str(job_id), new_status=status, auth_token=auth_token)
     except Exception:
         if required:
@@ -72,7 +71,7 @@ def set_job_status(
 
 def mark_job_error(job_id: uuid.UUID, auth_token: str) -> None:
     try:
-        set_job_status(job_id=job_id, status="error", auth_token=auth_token)
+        set_job_status(job_id=job_id, status="failed", auth_token=auth_token)
     except Exception:
         logger.exception("Failed to mark job as error", extra={"job_id": str(job_id)})
 
@@ -138,11 +137,10 @@ def process_file_job(
     set_job_status(job_id=job_uuid, status="queued", auth_token=auth_token)
     set_job_status(job_id=job_uuid, status="processing", auth_token=auth_token, required=False)
 
+    set_file_status(user_file_id=file_status_id, status="chunking", auth_token=auth_token, required=False)
     parsed_file = parse_file(bucket_name=bucket_name, storage_key=storage_key)
 
-    set_job_status(job_id=job_uuid, status="chunking", auth_token=auth_token, required=False)
-    set_job_status(job_id=job_uuid, status="embedding", auth_token=auth_token, required=False)
-
+    set_file_status(user_file_id=file_status_id, status="embedding", auth_token=auth_token, required=False)
     new_chunks = build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file)
     create_status = push_chunks(new_chunks=new_chunks, auth_token=auth_token)
     if not create_status.get("ok"):

@@ -1,5 +1,7 @@
 services:
   api:
+    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000"
+    volumes: !reset []
     ports: !override ["100.92.3.100:8001:8000"]
 
   offload-task-broker:
