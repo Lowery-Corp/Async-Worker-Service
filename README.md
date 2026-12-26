@@ -72,6 +72,8 @@ the commit tagged image built in CI.
 
 The existing Celery document-processing entry points remain available. The registry adapter exposes the same processing behavior as `documents.process`, including MinIO retrieval, PDF parsing, chunking, embeddings, Scrappyard updates, and final status updates.
 
+The `documents.process` input carries the selected `embedding_model`. `repositories/embeddings.py` routes local model IDs to LiteLLM and `openai:text-embedding-3-small` to direct OpenAI. Configure `LITE_LLM_BASE_URL` and `LITE_LLM_KEY` for local embeddings and `OPENAI_API_KEY` for direct OpenAI embeddings. Chunks retain the native vector size; completion saves the provider, model, dimensions, chunk and token totals, and processing timestamps on the Scrappy file record. Deploy the Scrappy backend migrations before this worker version.
+
 ## Adding async work
 
 New processes implement a typed registered task handler and report progress through the task context. The API and persistence layer do not change. Follow `docs/adding-a-task.md`.

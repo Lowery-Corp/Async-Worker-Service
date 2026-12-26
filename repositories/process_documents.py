@@ -18,8 +18,7 @@ from schemas.api_request_errors import ApiRequestError
 from schemas.file_job import FileJob
 from schemas.file_chunk import FileChunkCreate
 from repositories.minio import get_file_from_minio
-from repositories.openai import create_openai_embeddings
-from repositories.litellmProvider import create_local_embeddings
+from repositories.embeddings import create_embeddings
 
 
 JOB_BATCH_SIZE = int(os.getenv("FILE_JOB_BATCH_SIZE", "10"))
@@ -56,7 +55,6 @@ def auth_headers(auth_token: str) -> dict[str, str]:
 ENCODING_NAME = "cl100k_base"
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 120
-FILE_CHUNK_EMBEDDING_DIMENSIONS = 1536
 
 
 def require_scrappyard_config() -> tuple[str, str]:
@@ -116,12 +114,38 @@ def update_job_status(job_id: str, new_status: str, auth_token: str) -> FileJob:
     return updated_job
 
 
-def update_file_status(user_file_id: str, new_status: str, auth_token: str) -> dict[str, Any]:
+def update_file_status(
+    user_file_id: str,
+    new_status: str,
+    auth_token: str,
+    embedding_model: str | None = None,
+    embedding_dimensions: int | None = None,
+    chunk_count: int | None = None,
+    token_count: int | None = None,
+    parsed_at: str | None = None,
+    indexed_at: str | None = None,
+    ready_at: str | None = None,
+) -> dict[str, Any]:
     scrappyard_url, _ = require_scrappyard_config()
     url = join_url(scrappyard_url, f"{FILES_PATH}/{user_file_id}")
 
     headers = auth_headers(auth_token)
     payload = {"status": new_status}
+    if embedding_model:
+        payload["embedding_model"] = embedding_model
+        payload["embedding_provider"] = "openai" if embedding_model.startswith("openai:") else "local"
+    if embedding_dimensions is not None:
+        payload["embedding_dimensions"] = embedding_dimensions
+    if chunk_count is not None:
+        payload["chunk_count"] = chunk_count
+    if token_count is not None:
+        payload["token_count"] = token_count
+    if parsed_at:
+        payload["parsed_at"] = parsed_at
+    if indexed_at:
+        payload["indexed_at"] = indexed_at
+    if ready_at:
+        payload["ready_at"] = ready_at
     response = request_json(method="PATCH", url=url, headers=headers, body=payload)
     updated_file = response[0]
 
@@ -269,24 +293,25 @@ def build_file_chunks(
             raise ValueError(f"Expected chunk content to be of type 'str', got {type(content)}")
         texts.append(content)
 
-    embeddings = create_local_embeddings(texts, embedding_model=embedding_model)
+    embeddings = create_embeddings(texts, embedding_model=embedding_model)
     if len(embeddings) != len(valid_chunks):
         raise RuntimeError("Embedding count did not match chunk count")
+    if embeddings and any(len(embedding) != len(embeddings[0]) for embedding in embeddings):
+        raise RuntimeError("Embedding dimensions differed between document chunks")
 
     file_chunks: list[FileChunkCreate] = []
     for chunk, embedding in zip(valid_chunks, embeddings):
-        if not embedding or len(embedding) > FILE_CHUNK_EMBEDDING_DIMENSIONS:
+        if not embedding or len(embedding) > 16000:
             raise ValueError(
                 f"Embedding for chunk {chunk.get('chunk_index', 0)} has {len(embedding)} dimensions; "
-                f"expected 1 to {FILE_CHUNK_EMBEDDING_DIMENSIONS}"
+                "expected 1 to 16000"
             )
-        padded_embedding = embedding + [0.0] * (FILE_CHUNK_EMBEDDING_DIMENSIONS - len(embedding))
         file_chunks.append(
             FileChunkCreate(
                 file_id=str(file_id),
                 chunk_index=chunk.get("chunk_index", 0),
                 chunk_text=chunk["content"],
-                embedding=padded_embedding,
+                embedding=embedding,
                 token_count=chunk.get("token_count", 0),
             )
         )

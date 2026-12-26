@@ -8,6 +8,7 @@ from tasks.registered.document_processing import DocumentProcessInput, handle_do
 from tasks.file_tasks import mark_job_error, process_file_job, start_job
 from repositories.process_documents import build_file_chunks, update_file_status
 from repositories.litellmProvider import create_local_embeddings
+from repositories.embeddings import create_embeddings
 
 
 class Context:
@@ -66,6 +67,10 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
         )
 
     assert result["final_status"] == "complete"
+    assert result["embedding_model"] == "requested-model"
+    assert result["embedding_dimensions"] is None
+    assert result["chunk_count"] == 0
+    assert result["token_count"] == 0
     assert events == [
         ("job", "queued"),
         ("job", "running"),
@@ -108,6 +113,30 @@ def test_file_status_update_accepts_visible_api_status():
     assert request.call_args.kwargs["body"] == {"status": "embedding"}
 
 
+def test_completed_file_saves_actual_embedding_details():
+    with (
+        patch("repositories.process_documents.require_scrappyard_config", return_value=("https://example.test", "/jobs")),
+        patch("repositories.process_documents.request_json", return_value=({"status": "complete"}, {})) as request,
+    ):
+        update_file_status(
+            "file-id", "complete", "token",
+            embedding_model="openai:text-embedding-3-small", embedding_dimensions=1536,
+            chunk_count=4, token_count=128,
+            parsed_at="2026-12-26T12:00:00+00:00",
+            indexed_at="2026-12-26T12:01:00+00:00",
+            ready_at="2026-12-26T12:01:00+00:00",
+        )
+
+    assert request.call_args.kwargs["body"] == {
+        "status": "complete", "embedding_model": "openai:text-embedding-3-small",
+        "embedding_provider": "openai", "embedding_dimensions": 1536,
+        "chunk_count": 4, "token_count": 128,
+        "parsed_at": "2026-12-26T12:00:00+00:00",
+        "indexed_at": "2026-12-26T12:01:00+00:00",
+        "ready_at": "2026-12-26T12:01:00+00:00",
+    }
+
+
 def test_local_embeddings_helper_returns_vectors_synchronously(monkeypatch):
     monkeypatch.setenv("LITE_LLM_EMBEDDING_MODEL", "default-model")
     monkeypatch.setenv("LITE_LLM_BASE_URL", "http://localhost:1234")
@@ -124,7 +153,7 @@ def test_local_embeddings_helper_returns_vectors_synchronously(monkeypatch):
 
 
 def test_build_file_chunks_passes_requested_embedding_model():
-    with patch("repositories.process_documents.create_local_embeddings", return_value=[[1.0] * 1024]) as embed:
+    with patch("repositories.process_documents.create_embeddings", return_value=[[1.0] * 1024]) as embed:
         chunks = build_file_chunks(
             uuid4(),
             {"chunks": [{"chunk_index": 0, "content": "hello", "token_count": 1}]},
@@ -132,13 +161,36 @@ def test_build_file_chunks_passes_requested_embedding_model():
         )
 
     assert len(chunks) == 1
-    assert len(chunks[0].embedding) == 1536
-    assert chunks[0].embedding[:1024] == [1.0] * 1024
-    assert chunks[0].embedding[1024:] == [0.0] * 512
+    assert len(chunks[0].embedding) == 1024
+    assert chunks[0].embedding == [1.0] * 1024
     embed.assert_called_once_with(["hello"], embedding_model="requested-model")
 
 
 def test_build_file_chunks_rejects_oversized_embedding():
-    with patch("repositories.process_documents.create_local_embeddings", return_value=[[1.0] * 1537]):
-        with pytest.raises(ValueError, match="1537 dimensions"):
+    with patch("repositories.process_documents.create_embeddings", return_value=[[1.0] * 16001]):
+        with pytest.raises(ValueError, match="16001 dimensions"):
             build_file_chunks(uuid4(), {"chunks": [{"chunk_index": 0, "content": "hello"}]})
+
+
+def test_embedding_router_uses_selected_provider():
+    with patch("repositories.embeddings.create_local_embeddings", return_value=[[1.0]]) as local:
+        assert create_embeddings(["hello"], "qwen3-embedding-0.6b") == [[1.0]]
+    local.assert_called_once_with(["hello"], embedding_model="qwen3-embedding-0.6b")
+
+    with patch("repositories.openai.create_openai_embeddings", return_value=[[2.0]]) as direct:
+        assert create_embeddings(["hello"], "openai:text-embedding-3-small") == [[2.0]]
+    direct.assert_called_once_with(["hello"], model="text-embedding-3-small")
+
+
+def test_openai_embeddings_use_selected_model_without_padding(monkeypatch):
+    from repositories.openai import create_openai_embeddings
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    response = SimpleNamespace(data=[SimpleNamespace(embedding=[0.25] * 1536)])
+    with patch("repositories.openai.OpenAI") as client:
+        client.return_value.embeddings.create.return_value = response
+        vectors = create_openai_embeddings(["hello"], "text-embedding-3-small")
+
+    assert len(vectors[0]) == 1536
+    assert client.return_value.embeddings.create.call_args.kwargs["model"] == "text-embedding-3-small"
+    assert "dimensions" not in client.return_value.embeddings.create.call_args.kwargs

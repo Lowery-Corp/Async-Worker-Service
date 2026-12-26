@@ -13,6 +13,7 @@ from repositories.process_documents import (
     update_file_status,
     update_job_status,
 )
+from repositories.embeddings import resolve_embedding_model
 from schemas.api_request_errors import ApiRequestError
 from worker.celery_app import celery_app
 
@@ -82,12 +83,26 @@ def set_file_status(
     status: str,
     auth_token: str,
     required: bool = True,
+    embedding_model: str | None = None,
+    embedding_dimensions: int | None = None,
+    chunk_count: int | None = None,
+    token_count: int | None = None,
+    parsed_at: str | None = None,
+    indexed_at: str | None = None,
+    ready_at: str | None = None,
 ) -> None:
     try:
         update_file_status(
             user_file_id=str(user_file_id),
             new_status=status,
             auth_token=auth_token,
+            embedding_model=embedding_model,
+            embedding_dimensions=embedding_dimensions,
+            chunk_count=chunk_count,
+            token_count=token_count,
+            parsed_at=parsed_at,
+            indexed_at=indexed_at,
+            ready_at=ready_at,
         )
     except Exception:
         if required:
@@ -154,15 +169,26 @@ def process_file_job(
     set_file_status(user_file_id=file_status_id, status="chunking", auth_token=auth_token, required=False)
     parsed_file = parse_file(bucket_name=bucket_name, storage_key=storage_key)
 
-    set_file_status(user_file_id=file_status_id, status="embedding", auth_token=auth_token, required=False)
-    new_chunks = build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file, embedding_model=embedding_model)
+    set_file_status(
+        user_file_id=file_status_id, status="embedding", auth_token=auth_token,
+        parsed_at=utc_now(), required=False,
+    )
+    selected_embedding_model = resolve_embedding_model(embedding_model)
+    new_chunks = build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file, embedding_model=selected_embedding_model)
     create_status = push_chunks(new_chunks=new_chunks, auth_token=auth_token)
     if not create_status.get("ok"):
         raise RuntimeError(
             f"Failed to push chunks for job {job_uuid}: {create_status.get('error')}"
         )
 
-    set_file_status(user_file_id=file_status_id, status="complete", auth_token=auth_token)
+    completed_at = utc_now()
+    set_file_status(
+        user_file_id=file_status_id, status="complete", auth_token=auth_token,
+        embedding_model=selected_embedding_model,
+        embedding_dimensions=len(new_chunks[0].embedding) if new_chunks else None,
+        chunk_count=len(new_chunks), token_count=parsed_file.get("token_count", 0),
+        indexed_at=completed_at, ready_at=completed_at,
+    )
     set_job_status(job_id=job_uuid, status="chunked", auth_token=auth_token)
 
     return {
@@ -172,6 +198,8 @@ def process_file_job(
         "storage_key": storage_key,
         "chunk_count": len(new_chunks),
         "token_count": parsed_file.get("token_count", 0),
+        "embedding_model": selected_embedding_model,
+        "embedding_dimensions": len(new_chunks[0].embedding) if new_chunks else None,
         "final_status": "complete",
     }
 
