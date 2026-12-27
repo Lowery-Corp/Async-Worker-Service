@@ -19,15 +19,17 @@ def create_task(session: Session, actor: AuthenticatedActor, task_type: str, inp
         if existing:
             return existing
     task = TaskRecord(id=uuid4(), task_type=task_type, owner_id=actor.user_id, owner_username=actor.username, input_data=validated.model_dump(mode="json"), idempotency_key=idempotency_key, status=TaskStatus.QUEUED)
-    session.add(task)
-    add_task_log(session, task, "created")
     try:
+        session.add(task)
+        session.flush()
+        add_task_log(session, task, "created")
         session.commit()
     except IntegrityError:
         session.rollback()
-        existing = session.scalar(select(TaskRecord).where(TaskRecord.owner_id == actor.user_id, TaskRecord.idempotency_key == idempotency_key))
-        if existing:
-            return existing
+        if idempotency_key:
+            existing = session.scalar(select(TaskRecord).where(TaskRecord.owner_id == actor.user_id, TaskRecord.idempotency_key == idempotency_key))
+            if existing:
+                return existing
         raise
     session.refresh(task)
     return task

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from api.auth import AuthenticatedActor
@@ -60,6 +60,10 @@ def test_new_task_records_created_event_without_input_data():
 
     create_app()
     engine = create_engine("sqlite+pysqlite:///:memory:")
+    @event.listens_for(engine, "connect")
+    def enforce_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys=ON")
+
     Base.metadata.create_all(engine)
     with Session(engine) as session:
         task = create_task(
