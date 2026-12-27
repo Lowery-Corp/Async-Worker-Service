@@ -132,47 +132,60 @@ jobs:
             "${SERVER_USER}@100.92.3.100:/home/${SERVER_USER}/offload-tasks/"
 
       - name: Deploy on server over Tailscale
-        uses: appleboy/ssh-action@v1.2.0
         env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
           DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
           SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
           IMAGE_TAG: ${{ github.sha }}
-        with:
-          host: 100.92.3.100
-          username: ${{ secrets.SERVER_USER }}
-          key: ${{ secrets.SERVER_SSH_KEY }}
-          port: 22
-          protocol: tcp4
-          timeout: 1m
-          envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,SERVER_USER,IMAGE_TAG
-          script: |
-            set -eu
-            : "${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME secret is required}"
-            : "${DOCKERHUB_TOKEN:?DOCKERHUB_TOKEN secret is required}"
-            : "${SERVER_USER:?SERVER_USER secret is required}"
-            : "${IMAGE_TAG:?GitHub commit tag is required}"
-            cd "/home/${SERVER_USER}/offload-tasks"
-            test -f .env
-
-            printf '%s' "$DOCKERHUB_TOKEN" | docker login \
-              --username "$DOCKERHUB_USERNAME" --password-stdin
-
-            export OFFLOAD_TASKS_IMAGE="${DOCKERHUB_USERNAME}/offload-tasks:${IMAGE_TAG}"
-            COMPOSE_FILES="-f docker-compose.yaml -f docker-compose.deploy.yml"
-            docker compose $COMPOSE_FILES config --quiet
-            docker compose $COMPOSE_FILES pull api worker beat flower
-            docker compose $COMPOSE_FILES up -d --no-build --remove-orphans
-            echo "Checking worker-to-Scrappy and worker-to-Vaults connectivity"
-            docker compose $COMPOSE_FILES exec -T worker python -c 'import urllib.request; urllib.request.urlopen("http://100.101.118.49:8010/api/v1/health", timeout=10).close(); urllib.request.urlopen("http://100.97.236.10:8002/api/v1/health", timeout=10).close()'
-            for attempt in $(seq 1 30); do
-              if docker compose $COMPOSE_FILES exec -T api python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=10).close()'; then
-                break
-              fi
-              if [ "$attempt" -eq 30 ]; then
-                echo "Worker API did not become ready after 60 seconds" >&2
-                exit 1
-              fi
-              sleep 2
-            done
-            docker compose $COMPOSE_FILES ps
+        run: |
+          set -euo pipefail
+          : "${DOCKERHUB_USERNAME:?DOCKERHUB_USERNAME secret is required}"
+          : "${DOCKERHUB_TOKEN:?DOCKERHUB_TOKEN secret is required}"
+          : "${SERVER_USER:?SERVER_USER secret is required}"
+          : "${SERVER_SSH_KEY:?SERVER_SSH_KEY secret is required}"
+          : "${IMAGE_TAG:?GitHub commit tag is required}"
+          key_file="$RUNNER_TEMP/worker-deploy-key"
+          known_hosts="$RUNNER_TEMP/worker-known-hosts"
+          trap 'rm -f "$key_file" "$known_hosts"' EXIT
+          printf '%s\n' "$SERVER_SSH_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          ssh-keyscan -T 10 -H 100.92.3.100 > "$known_hosts"
+          ssh_options=(-4 -T -i "$key_file" -o UserKnownHostsFile="$known_hosts" -o StrictHostKeyChecking=yes -o ConnectTimeout=15)
+          if ! printf '%s' "$DOCKERHUB_TOKEN" | ssh "${ssh_options[@]}" \
+            "${SERVER_USER}@100.92.3.100" \
+            "docker login --username '${DOCKERHUB_USERNAME}' --password-stdin"; then
+            echo '::error title=Worker deployment::Docker Hub login failed'
+            exit 1
+          fi
+          ssh "${ssh_options[@]}" "${SERVER_USER}@100.92.3.100" \
+            "bash -s -- '${IMAGE_TAG}' '${DOCKERHUB_USERNAME}'" <<'REMOTE_SCRIPT'
+          set -eu
+          IMAGE_TAG="$1"
+          DOCKERHUB_USERNAME="$2"
+          stage="environment"
+          trap 'rc=$?; if [ "$rc" -ne 0 ]; then echo "::error title=Worker deployment::Failed at ${stage} (exit ${rc})"; if [ -n "${COMPOSE_FILES:-}" ]; then docker compose $COMPOSE_FILES ps -a || true; fi; fi' EXIT
+          cd "$HOME/offload-tasks"
+          test -f .env
+          export OFFLOAD_TASKS_IMAGE="${DOCKERHUB_USERNAME}/offload-tasks:${IMAGE_TAG}"
+          COMPOSE_FILES="-f docker-compose.yaml -f docker-compose.deploy.yml"
+          stage="Compose validation"
+          docker compose $COMPOSE_FILES config --quiet
+          stage="image pull"
+          docker compose $COMPOSE_FILES pull api worker beat flower
+          stage="Compose start"
+          docker compose $COMPOSE_FILES up -d --no-build --remove-orphans
+          stage="upstream connectivity"
+          docker compose $COMPOSE_FILES exec -T worker python -c 'import urllib.request; urllib.request.urlopen("http://100.101.118.49:8010/api/v1/health", timeout=10).close(); urllib.request.urlopen("http://100.97.236.10:8002/api/v1/health", timeout=10).close()'
+          stage="API readiness"
+          for attempt in $(seq 1 30); do
+            if docker compose $COMPOSE_FILES exec -T api python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=10).close()'; then
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              exit 1
+            fi
+            sleep 2
+          done
+          docker compose $COMPOSE_FILES ps
+          REMOTE_SCRIPT
