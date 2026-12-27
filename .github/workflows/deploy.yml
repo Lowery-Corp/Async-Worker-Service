@@ -209,6 +209,26 @@ jobs:
           COMPOSE_FILES="-f docker-compose.yaml -f docker-compose.deploy.yml"
           stage="Compose validation"
           docker compose $COMPOSE_FILES config --quiet
+          stage="unused worker image cleanup"
+          free_kb=$(df -Pk /var/lib/docker | awk 'NR==2 { print $4 }')
+          if [ "$free_kb" -lt 4194304 ]; then
+            active_image_ids=$(docker ps -q | xargs -r docker inspect --format '{{.Image}}')
+            worker_repo="${DOCKERHUB_USERNAME}/offload-tasks"
+            for candidate in $(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep -F "${worker_repo}:" || true); do
+              case "$candidate" in
+                "${worker_repo}:"*) ;;
+                *) continue ;;
+              esac
+              candidate_id=$(docker image inspect --format '{{.Id}}' "$candidate")
+              if printf '%s\n' "$active_image_ids" | grep -Fxq "$candidate_id"; then
+                continue
+              fi
+              echo "Removing unused worker image tag ${candidate##*:}"
+              docker image rm "$candidate"
+            done
+            free_kb=$(df -Pk /var/lib/docker | awk 'NR==2 { print $4 }')
+            echo "Worker Docker disk free after cleanup: ${free_kb} KB"
+          fi
           stage="image pull"
           pulled=0
           for attempt in 1 2 3; do

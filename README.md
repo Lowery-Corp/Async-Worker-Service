@@ -76,6 +76,9 @@ and production Scrappy at `http://100.101.118.49:8010`, including the file,
 job, and chunk API paths. The deployment workflow verifies Tailscale and SSH,
 prepares the target directory, copies both Compose files, deploys the image
 built in CI, and checks container connectivity and API readiness.
+If Docker has less than 4 GiB free, deployment removes old `offload-tasks`
+image tags whose image IDs are not used by any running container before pulling
+the new image. It leaves other images and persistent volumes alone.
 
 ## Existing document processing
 
