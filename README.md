@@ -21,10 +21,12 @@ It is intentionally not added to the public domain-forward proxy.
 
 1. A service sends `Authorization: Bearer <Vaults token>` and an `Idempotency-Key`.
 2. `POST /api/v1/tasks` validates the token and registered input schema, persists a task, and returns `202` with a UUID.
+   A queued-task reconciler retries broker publication after transient failures.
 3. The caller polls `GET /api/v1/tasks/{task_id}` for status and progress.
 4. The caller may request cooperative cancellation with `POST /api/v1/tasks/{task_id}/cancel`.
+5. The owner reads timestamped attempt history at `GET /api/v1/tasks/{task_id}/logs` and may retry failed tasks at `POST /api/v1/tasks/{task_id}/retry`.
 
-The first public task type is `documents.process`. See `docs/api.md` and `docs/adding-a-task.md`.
+Registered task types include `documents.process` and admin-only `messages.send`. See `docs/api.md`, `docs/message-sending.md`, and `docs/adding-a-task.md`.
 
 ## Authentication and privacy
 
@@ -33,6 +35,9 @@ header. The API validates it through the configured Vaults
 `/api/v1/auth/me` endpoint. Keep tokens and service credentials out of logs,
 task results, and committed files. This service is private; do not add a public
 proxy route for it.
+
+Document task rows retain the submitting user's token so a worker can resume
+after a restart. Restrict database access and backups accordingly.
 
 ## Development
 
@@ -48,8 +53,9 @@ change. Restart the API container once after updating the Compose file:
 `docker compose up -d --force-recreate api`.
 
 The API, database, and broker are bound to private/local interfaces. Do not put `.env` under version control.
-Apply schema migrations with `alembic upgrade head`; the API container runs
-this command on startup.
+Compose runs `alembic upgrade head` in the one-shot `migrate` service before
+starting the API, worker, and Beat. Existing tasks receive one
+`historical_snapshot` log entry when the execution-log migration runs.
 
 ## Production deployment
 
@@ -60,7 +66,7 @@ present, a manual run looks like:
 ```bash
 export OFFLOAD_TASKS_IMAGE=your-dockerhub-user/offload-tasks:your-commit-sha
 docker compose -f docker-compose.yaml -f docker-compose.deploy.yml config --quiet
-docker compose -f docker-compose.yaml -f docker-compose.deploy.yml pull api worker beat flower
+docker compose -f docker-compose.yaml -f docker-compose.deploy.yml pull migrate api worker beat flower
 docker compose -f docker-compose.yaml -f docker-compose.deploy.yml up -d --no-build
 ```
 
@@ -70,7 +76,7 @@ the commit tagged image built in CI.
 
 ## Existing document processing
 
-The existing Celery document-processing entry points remain available. The registry adapter exposes the same processing behavior as `documents.process`, including MinIO retrieval, PDF parsing, chunking, embeddings, Scrappyard updates, and final status updates.
+The `documents.process` task handles document ingestion. The legacy cross-user polling task has been retired; the direct `remote_trigger` entry point remains available with a user token.
 
 The `documents.process` input carries the selected `embedding_model`. `repositories/embeddings.py` routes local model IDs to LiteLLM and `openai:text-embedding-3-small` to direct OpenAI. Configure `LITE_LLM_BASE_URL` and `LITE_LLM_KEY` for local embeddings and `OPENAI_API_KEY` for direct OpenAI embeddings. Chunks retain the native vector size; completion saves the provider, model, dimensions, chunk and token totals, and processing timestamps on the Scrappy file record. Deploy the Scrappy backend migrations before this worker version.
 

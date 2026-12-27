@@ -7,6 +7,10 @@ celery_app.conf.beat_schedule = {
         "task": "tasks.health.health_check",
         "schedule": 60.0,
     },
+    "reconcile-queued-tasks": {
+        "task": "tasks.dispatch.reconcile_queued",
+        "schedule": 60.0,
+    },
     "health-cleanup-old-results-daily": {
         "task": "tasks.health.cleanup_old_results",
         "schedule": crontab(hour=0, minute=0),

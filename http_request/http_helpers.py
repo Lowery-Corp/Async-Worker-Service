@@ -33,6 +33,16 @@ def request_json(
             response_headers = dict(response.headers.items())
     except HTTPError as exc:
         error_body = exc.read().decode("utf-8", errors="replace")
+        try:
+            error_payload = json.loads(error_body)
+            if isinstance(error_payload, dict) and isinstance(error_payload.get("detail"), list):
+                for detail in error_payload["detail"]:
+                    if isinstance(detail, dict):
+                        detail.pop("input", None)
+                error_body = json.dumps(error_payload)
+        except json.JSONDecodeError:
+            pass
+        error_body = error_body[:2000]
         raise ApiRequestError(
             f"{method} {url} failed with {exc.code}: {error_body}",
             status_code=exc.code,

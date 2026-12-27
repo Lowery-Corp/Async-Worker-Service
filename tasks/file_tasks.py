@@ -1,25 +1,38 @@
 import socket
+import time
 import uuid
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
+from api.auth import authenticate_token
 from helpers.dependencies import logger
 from repositories.process_documents import (
     build_file_chunks,
     parse_file,
     push_chunks,
     retrieve_job,
-    retrieve_jobs,
     update_file_status,
     update_job_status,
 )
 from repositories.embeddings import resolve_embedding_model
 from schemas.api_request_errors import ApiRequestError
+from tasks.context import TaskCancelled
 from worker.celery_app import celery_app
 
 
 RETRYABLE_HTTP_STATUSES = {408, 425, 429, 500, 502, 503, 504}
 RETRYABLE_ERRORS = (ApiRequestError, TimeoutError, ConnectionError)
+
+
+def update_required_status(operation: Callable[[], Any]) -> None:
+    for attempt in range(3):
+        try:
+            operation()
+            return
+        except ApiRequestError as exc:
+            if attempt == 2 or (exc.status_code is not None and exc.status_code not in RETRYABLE_HTTP_STATUSES):
+                raise
+            time.sleep(2 ** attempt)
 
 
 def utc_now() -> str:
@@ -59,7 +72,11 @@ def set_job_status(
     required: bool = True,
 ) -> None:
     try:
-        update_job_status(job_id=str(job_id), new_status=status, auth_token=auth_token)
+        operation = lambda: update_job_status(job_id=str(job_id), new_status=status, auth_token=auth_token)
+        if required:
+            update_required_status(operation)
+        else:
+            operation()
     except Exception:
         if required:
             raise
@@ -92,18 +109,16 @@ def set_file_status(
     ready_at: str | None = None,
 ) -> None:
     try:
-        update_file_status(
-            user_file_id=str(user_file_id),
-            new_status=status,
-            auth_token=auth_token,
-            embedding_model=embedding_model,
-            embedding_dimensions=embedding_dimensions,
-            chunk_count=chunk_count,
-            token_count=token_count,
-            parsed_at=parsed_at,
-            indexed_at=indexed_at,
-            ready_at=ready_at,
+        operation = lambda: update_file_status(
+            user_file_id=str(user_file_id), new_status=status, auth_token=auth_token,
+            embedding_model=embedding_model, embedding_dimensions=embedding_dimensions,
+            chunk_count=chunk_count, token_count=token_count, parsed_at=parsed_at,
+            indexed_at=indexed_at, ready_at=ready_at,
         )
+        if required:
+            update_required_status(operation)
+        else:
+            operation()
     except Exception:
         if required:
             raise
@@ -126,6 +141,9 @@ def mark_file_error(user_file_id: int | str | uuid.UUID, auth_token: str) -> Non
 
 def start_job(job_id: uuid.UUID, auth_token: str) -> None:
     current_status = retrieve_job(job_id=str(job_id), auth_token=auth_token).status
+    if current_status == "failed":
+        set_job_status(job_id=job_id, status="pending", auth_token=auth_token)
+        current_status = "pending"
     if current_status == "pending":
         set_job_status(job_id=job_id, status="queued", auth_token=auth_token)
         current_status = "queued"
@@ -134,7 +152,7 @@ def start_job(job_id: uuid.UUID, auth_token: str) -> None:
         current_status = "running"
     if current_status == "running":
         set_job_status(job_id=job_id, status="processing", auth_token=auth_token)
-    elif current_status != "processing":
+    elif current_status not in {"processing", "chunked"}:
         raise ValueError(f"Cannot process job {job_id} in status {current_status}")
 
 
@@ -147,6 +165,8 @@ def process_file_job(
     auth_token: str,
     user_file_id: int | str | uuid.UUID | None = None,
     embedding_model: str | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
+    record_step: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     file_uuid = normalize_uuid(file_id, "file_id")
     job_uuid = normalize_uuid(file_job_id, "file_job_id")
@@ -156,9 +176,33 @@ def process_file_job(
     if not storage_key:
         raise ValueError(f"Job {job_uuid} is missing storage_key")
 
-    start_job(job_id=job_uuid, auth_token=auth_token)
+    def run_step(name: str, operation: Callable[[], Any]) -> Any:
+        if record_step is not None:
+            record_step(name, "step_started")
+        try:
+            result = operation()
+        except Exception:
+            if record_step is not None:
+                record_step(name, "step_failed")
+            raise
+        if record_step is not None:
+            record_step(name, "step_completed")
+        return result
+
+    owner_id = run_step("authenticate", lambda: authenticate_token(auth_token).user_id)
+    if bucket_name != f"user-{owner_id}-bucket":
+        raise PermissionError("Document bucket does not match authenticated user")
 
     file_status_id = user_file_id if user_file_id is not None else file_uuid
+
+    def check_cancelled() -> None:
+        if is_cancelled is not None and is_cancelled():
+            set_job_status(job_id=job_uuid, status="cancelled", auth_token=auth_token, required=False)
+            set_file_status(user_file_id=file_status_id, status="cancelled", auth_token=auth_token, required=False)
+            raise TaskCancelled()
+
+    check_cancelled()
+    run_step("start_job", lambda: start_job(job_id=job_uuid, auth_token=auth_token))
     set_file_status(
         user_file_id=file_status_id,
         status="processing",
@@ -167,29 +211,35 @@ def process_file_job(
     )
 
     set_file_status(user_file_id=file_status_id, status="chunking", auth_token=auth_token, required=False)
-    parsed_file = parse_file(bucket_name=bucket_name, storage_key=storage_key)
+    parsed_file = run_step("parse_file", lambda: parse_file(bucket_name=bucket_name, storage_key=storage_key))
+    check_cancelled()
 
     set_file_status(
         user_file_id=file_status_id, status="embedding", auth_token=auth_token,
         parsed_at=utc_now(), required=False,
     )
-    selected_embedding_model = resolve_embedding_model(embedding_model)
-    new_chunks = build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file, embedding_model=selected_embedding_model)
-    create_status = push_chunks(new_chunks=new_chunks, auth_token=auth_token)
+    selected_embedding_model = run_step("resolve_embedding_model", lambda: resolve_embedding_model(embedding_model))
+    new_chunks = run_step("build_chunks", lambda: build_file_chunks(file_id=file_uuid, file_chunk_data=parsed_file, embedding_model=selected_embedding_model))
+    check_cancelled()
+    create_status = run_step("push_chunks", lambda: push_chunks(new_chunks=new_chunks, auth_token=auth_token, check_cancelled=check_cancelled))
+    check_cancelled()
     if not create_status.get("ok"):
         raise RuntimeError(
             f"Failed to push chunks for job {job_uuid}: {create_status.get('error')}"
         )
 
     completed_at = utc_now()
-    set_file_status(
-        user_file_id=file_status_id, status="complete", auth_token=auth_token,
-        embedding_model=selected_embedding_model,
-        embedding_dimensions=len(new_chunks[0].embedding) if new_chunks else None,
-        chunk_count=len(new_chunks), token_count=parsed_file.get("token_count", 0),
-        indexed_at=completed_at, ready_at=completed_at,
-    )
-    set_job_status(job_id=job_uuid, status="chunked", auth_token=auth_token)
+    def finish_job() -> None:
+        set_file_status(
+            user_file_id=file_status_id, status="complete", auth_token=auth_token,
+            embedding_model=selected_embedding_model,
+            embedding_dimensions=len(new_chunks[0].embedding) if new_chunks else None,
+            chunk_count=len(new_chunks), token_count=parsed_file.get("token_count", 0),
+            indexed_at=completed_at, ready_at=completed_at,
+        )
+        set_job_status(job_id=job_uuid, status="chunked", auth_token=auth_token)
+
+    run_step("finish_job", finish_job)
 
     return {
         "file_id": str(file_uuid),
@@ -256,74 +306,12 @@ def remote_trigger(
         }
     except Exception as exc:
         job_id_text = str(job_uuid or file_job_id)
+        retry_if_transient(self, exc)
         if auth_token and job_uuid is not None:
             mark_job_error(job_uuid, auth_token)
         if auth_token and file_uuid is not None:
             mark_file_error(user_file_id or file_uuid, auth_token)
-        retry_if_transient(self, exc)
         raise RuntimeError(f"Error processing job {job_id_text}: {exc}") from exc
-
-
-@celery_app.task(name="tasks.file_tasks.queue_old_pending_document", bind=True, max_retries=3)  # type: ignore
-def process_document(self: Any) -> dict[str, Any]:
-    try:
-        auth_token = get_auth_token()
-        jobs = retrieve_jobs(auth_token)
-    except Exception as exc:
-        retry_if_transient(self, exc)
-        raise RuntimeError(f"Error retrieving file jobs: {exc}") from exc
-
-    results: list[dict[str, Any]] = []
-    for job in jobs:
-        try:
-            result = process_file_job(
-                file_id=job.file_id,
-                file_job_id=job.job_id,
-                bucket_name=job.bucket_name or "",
-                storage_key=job.storage_key or "",
-                auth_token=auth_token,
-                user_file_id=job.user_file_id,
-            )
-            results.append({"ok": True, **result})
-        except Exception as exc:
-            mark_job_error(job.job_id, auth_token)
-            mark_file_error(job.user_file_id or job.file_id, auth_token)
-            results.append(
-                {
-                    "ok": False,
-                    "file_id": str(job.file_id),
-                    "file_job_id": str(job.job_id),
-                    "storage_key": job.storage_key,
-                    "message": str(exc),
-                    "final_status": "failed",
-                }
-            )
-
-    failed_count = sum(1 for result in results if not result["ok"])
-    processed_count = len(results) - failed_count
-
-    if failed_count:
-        failure_details = [
-            f"{result['file_job_id']}: {result['message']}"
-            for result in results
-            if not result["ok"]
-        ]
-        raise RuntimeError(
-            "Processed claimable file jobs with failures: "
-            f"{processed_count} succeeded, {failed_count} failed. "
-            + "; ".join(failure_details)
-        )
-
-    return {
-        "ok": True,
-        "message": "Processed claimable file jobs",
-        "worker_id": socket.gethostname(),
-        "processed_at": utc_now(),
-        "count": len(jobs),
-        "processed_count": processed_count,
-        "failed_count": failed_count,
-        "results": results,
-    }
 
 
 @celery_app.task(name="tasks.file_tasks.cleanup_old_results")  # type: ignore

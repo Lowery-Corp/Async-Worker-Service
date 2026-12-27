@@ -19,7 +19,7 @@ def handle_document_process(context: TaskContext, input_data: DocumentProcessInp
     context.report_progress(10, "Authenticating", None)
     token = input_data.auth_token
     context.report_progress(20, "Processing document", None)
-    result = process_file_job(file_id=input_data.file_id, file_job_id=input_data.file_job_id, bucket_name=f"user-{input_data.user_id}-bucket", storage_key=input_data.storage_key, auth_token=token, embedding_model=input_data.embedding_model)
+    result = process_file_job(file_id=input_data.file_id, file_job_id=input_data.file_job_id, bucket_name=f"user-{input_data.user_id}-bucket", storage_key=input_data.storage_key, auth_token=token, embedding_model=input_data.embedding_model, is_cancelled=context.is_cancelled, record_step=lambda step, event: context.record_event(event, {"step": step}))
     context.report_progress(100, "Completed", {"file_job_id": input_data.file_job_id})
     return result
 

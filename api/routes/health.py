@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from sqlalchemy import text
 from db.session import get_session
 router = APIRouter()
@@ -9,5 +9,5 @@ def ready():
     try:
         with get_session() as session: session.execute(text("SELECT 1"))
     except Exception:
-        return {"status": "not_ready"}
+        raise HTTPException(status_code=503, detail="Database unavailable")
     return {"status": "ok"}

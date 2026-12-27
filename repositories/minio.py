@@ -85,14 +85,19 @@ def upload_file_to_minio(
         return {"error": str(e), "ok": False}
 
 
-def get_file_from_minio(bucket_name: str, file_path: str) -> dict[str, Any]:
+def get_file_from_minio(bucket_name: str, file_path: str, max_bytes: int | None = None) -> dict[str, Any]:
     minio_client = get_minio_client()
 
     try:
         response = minio_client.get_object(bucket_name, file_path)
-        file_data = response.read()
-        response.close()
-        response.release_conn()
+        try:
+            file_data = response.read(max_bytes + 1 if max_bytes is not None else None)
+        finally:
+            response.close()
+            response.release_conn()
+
+        if max_bytes is not None and len(file_data) > max_bytes:
+            return {"error": f"File exceeds {max_bytes} byte processing limit", "ok": False}
 
         return {"file_data": file_data, "ok": True}
     except Exception as e:

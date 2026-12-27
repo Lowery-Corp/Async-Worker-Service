@@ -22,13 +22,17 @@ Content-Type: application/json
 ```
 
 Returns `202` and a task UUID. Reusing the same idempotency key for the same actor returns the existing task.
+For `documents.process`, `user_id` must match the user identified by the bearer token. The worker verifies the token again before reading that user's bucket.
+Queued tasks are retried by the dispatch reconciler if broker publication is interrupted.
 The service supplies `auth_token` from the bearer token. `embedding_model` selects the model for this task; when omitted, the worker uses `LITE_LLM_EMBEDDING_MODEL`.
 Bare model names use LiteLLM's `openai/` provider for the configured OpenAI-compatible endpoint. Provider-prefixed names such as `ollama/nomic-embed-text` are used as given.
 The worker resolves `text-embedding-qwen3-embedding-0.6b` to the `qwen3-embedding-0.6b` model ID available to its LiteLLM key.
 The worker reads `LITE_LLM_BASE_URL` and `LITE_LLM_KEY` from its environment for embedding requests.
-The file chunk API requires 1536 embedding dimensions. The worker pads shorter model vectors with zeros before upload.
+File chunks retain the embedding model's native vector dimensions.
 
 ## Read status
+
+For the admin-only `messages.send` task, see [Message sending](message-sending.md).
 
 ```http
 GET /api/v1/tasks/{task_id}
@@ -36,6 +40,26 @@ Authorization: Bearer <token>
 ```
 
 Statuses: `queued`, `running`, `cancellation_requested`, `succeeded`, `failed`, `cancelled`, `dispatch_failed`.
+Responses include `attempt_count`, incremented each time a worker claims the task.
+
+## Read execution logs
+
+```http
+GET /api/v1/tasks/{task_id}/logs
+Authorization: Bearer <token>
+```
+
+Only the task owner can read its durable, timestamped events. Events record attempts, status changes, progress percentages, document processing steps, webhook attempts and HTTP outcomes, and safe error codes or exception types. Use the last failed step and `retryable` flag to decide whether to retry. They omit task input, credentials, message bodies, and destinations. Every Celery task also writes structured lifecycle lines to worker logs with task name, ID, timestamp, attempt, and terminal state.
+Tasks created before the log migration have a single `historical_snapshot` event at their last update time; earlier execution steps cannot be reconstructed.
+
+## Retry a failed task
+
+```http
+POST /api/v1/tasks/{task_id}/retry
+Authorization: Bearer <token>
+```
+
+Only the task owner may retry a `failed` or `dispatch_failed` task. Retrying `messages.send` also requires current admin access. The task keeps its ID and input, receives a new execution attempt, and is queued again. Document retries refresh the stored auth token from the retry request so a stale token does not block the next attempt. The same `message_id` is sent on message retries so the messaging endpoint can deduplicate an earlier accepted delivery. Other states return `409`.
 
 ## Request cancellation
 

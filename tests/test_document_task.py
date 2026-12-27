@@ -1,29 +1,38 @@
-from unittest.mock import patch
+from unittest.mock import ANY, patch
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from tasks.registered.document_processing import DocumentProcessInput, handle_document_process
-from tasks.file_tasks import mark_job_error, process_file_job, start_job
-from repositories.process_documents import build_file_chunks, update_file_status
+from tasks.file_tasks import mark_job_error, process_file_job, set_job_status, start_job
+from repositories.process_documents import build_file_chunks, push_chunks, update_file_status
+from schemas.file_chunk import FileChunkCreate
 from repositories.litellmProvider import create_local_embeddings
 from repositories.embeddings import create_embeddings
+from schemas.api_request_errors import ApiRequestError
 
 
 class Context:
+    def __init__(self):
+        self.events = []
+
     def is_cancelled(self):
         return False
 
     def report_progress(self, *args):
         return None
 
+    def record_event(self, event, details=None):
+        self.events.append((event, details))
+
 
 def test_document_handler_uses_shared_process_file_job(monkeypatch):
     expected = {"final_status": "complete", "chunk_count": 1}
+    context = Context()
     with patch("tasks.file_tasks.process_file_job", return_value=expected) as process:
         result = handle_document_process(
-            Context(),
+            context,
             DocumentProcessInput(
                 file_id="file",
                 storage_key="home/file.pdf",
@@ -41,7 +50,11 @@ def test_document_handler_uses_shared_process_file_job(monkeypatch):
         storage_key="home/file.pdf",
         auth_token="session",
         embedding_model="text-embedding-qwen3-embedding-0.6b",
+        is_cancelled=context.is_cancelled,
+        record_step=ANY,
     )
+    process.call_args.kwargs["record_step"]("parse_file", "step_started")
+    assert context.events == [("step_started", {"step": "parse_file"})]
 
 
 def test_process_file_job_uses_file_stages_and_api_job_statuses():
@@ -50,6 +63,7 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
     events = []
 
     with (
+        patch("tasks.file_tasks.authenticate_token", return_value=SimpleNamespace(user_id="owner")),
         patch("tasks.file_tasks.retrieve_job", return_value=SimpleNamespace(status="pending")),
         patch("tasks.file_tasks.update_file_status", side_effect=lambda **kwargs: events.append(("file", kwargs["new_status"]))),
         patch("tasks.file_tasks.update_job_status", side_effect=lambda **kwargs: events.append(("job", kwargs["new_status"]))),
@@ -60,7 +74,7 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
         result = process_file_job(
             file_id=file_id,
             file_job_id=job_id,
-            bucket_name="bucket",
+            bucket_name="user-owner-bucket",
             storage_key="file.pdf",
             auth_token="token",
             embedding_model="requested-model",
@@ -85,11 +99,75 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
     ]
 
 
+def test_process_file_job_records_failed_step_without_private_inputs():
+    steps = []
+    with (
+        patch("tasks.file_tasks.authenticate_token", return_value=SimpleNamespace(user_id="owner")),
+        patch("tasks.file_tasks.retrieve_job", return_value=SimpleNamespace(status="processing")),
+        patch("tasks.file_tasks.update_file_status"),
+        patch("tasks.file_tasks.parse_file", side_effect=RuntimeError("private parse detail")),
+    ):
+        with pytest.raises(RuntimeError, match="private parse detail"):
+            process_file_job(
+                file_id=uuid4(), file_job_id=uuid4(), bucket_name="user-owner-bucket",
+                storage_key="private/file.pdf", auth_token="private-token",
+                record_step=lambda step, event: steps.append((step, event)),
+            )
+    assert steps == [
+        ("authenticate", "step_started"),
+        ("authenticate", "step_completed"),
+        ("start_job", "step_started"),
+        ("start_job", "step_completed"),
+        ("parse_file", "step_started"),
+        ("parse_file", "step_failed"),
+    ]
+
+
+def test_process_file_job_rejects_bucket_for_other_user():
+    with (
+        patch("tasks.file_tasks.authenticate_token", return_value=SimpleNamespace(user_id="owner")),
+        patch("tasks.file_tasks.parse_file") as parse,
+    ):
+        with pytest.raises(PermissionError, match="bucket"):
+            process_file_job(
+                file_id=uuid4(), file_job_id=uuid4(), bucket_name="user-other-bucket",
+                storage_key="file.pdf", auth_token="token",
+            )
+    parse.assert_not_called()
+
+
+def test_process_file_job_stops_before_parsing_when_cancelled():
+    with (
+        patch("tasks.file_tasks.authenticate_token", return_value=SimpleNamespace(user_id="owner")),
+        patch("tasks.file_tasks.update_job_status"),
+        patch("tasks.file_tasks.update_file_status"),
+        patch("tasks.file_tasks.parse_file") as parse,
+    ):
+        from tasks.context import TaskCancelled
+
+        with pytest.raises(TaskCancelled):
+            process_file_job(
+                file_id=uuid4(), file_job_id=uuid4(), bucket_name="user-owner-bucket",
+                storage_key="file.pdf", auth_token="token", is_cancelled=lambda: True,
+            )
+    parse.assert_not_called()
+
+
 def test_mark_job_error_uses_failed_status():
     with patch("tasks.file_tasks.update_job_status") as update:
         mark_job_error(uuid4(), "token")
 
     assert update.call_args.kwargs["new_status"] == "failed"
+
+
+def test_required_job_status_retries_transient_api_failure():
+    with (
+        patch("tasks.file_tasks.update_job_status", side_effect=[ApiRequestError("temporary", status_code=503), None]) as update,
+        patch("tasks.file_tasks.time.sleep") as sleep,
+    ):
+        set_job_status(job_id=uuid4(), status="chunked", auth_token="token")
+    assert update.call_count == 2
+    sleep.assert_called_once_with(1)
 
 
 def test_start_job_resumes_queued_job_without_resetting_it():
@@ -101,6 +179,25 @@ def test_start_job_resumes_queued_job_without_resetting_it():
         start_job(job_id, "token")
 
     assert [call.kwargs["new_status"] for call in update.call_args_list] == ["running", "processing"]
+
+
+def test_start_job_can_retry_failed_or_already_chunked_job():
+    job_id = uuid4()
+    with (
+        patch("tasks.file_tasks.retrieve_job", return_value=SimpleNamespace(status="failed")),
+        patch("tasks.file_tasks.update_job_status") as update,
+    ):
+        start_job(job_id, "token")
+    assert [call.kwargs["new_status"] for call in update.call_args_list] == [
+        "pending", "queued", "running", "processing",
+    ]
+
+    with (
+        patch("tasks.file_tasks.retrieve_job", return_value=SimpleNamespace(status="chunked")),
+        patch("tasks.file_tasks.update_job_status") as update,
+    ):
+        start_job(job_id, "token")
+    update.assert_not_called()
 
 
 def test_file_status_update_accepts_visible_api_status():
@@ -170,6 +267,23 @@ def test_build_file_chunks_rejects_oversized_embedding():
     with patch("repositories.process_documents.create_embeddings", return_value=[[1.0] * 16001]):
         with pytest.raises(ValueError, match="16001 dimensions"):
             build_file_chunks(uuid4(), {"chunks": [{"chunk_index": 0, "content": "hello"}]})
+
+
+def test_chunk_upload_checks_cancellation_between_batches():
+    chunks = [FileChunkCreate(
+        file_id=str(uuid4()), chunk_index=index, chunk_text="hello",
+        embedding=[1.0], token_count=1,
+    ) for index in range(5)]
+    checks = []
+    with (
+        patch("repositories.process_documents.require_scrappyard_config", return_value=("https://example.test", "/jobs")),
+        patch("repositories.process_documents.request_json", return_value=({}, {})) as request,
+    ):
+        result = push_chunks(chunks, "token", check_cancelled=lambda: checks.append(True))
+
+    assert result["created_count"] == 5
+    assert request.call_count == 5
+    assert len(checks) == 2
 
 
 def test_embedding_router_uses_selected_provider():

@@ -6,7 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from api.auth import AuthenticatedActor
 from db.models import TaskRecord, TaskStatus
-from repositories.tasks import get_task, update_status
+from repositories.tasks import add_task_log, get_task, update_status
 from tasks.registry import get_task_definition
 
 def create_task(session: Session, actor: AuthenticatedActor, task_type: str, input_data: dict[str, Any], idempotency_key: str | None) -> TaskRecord:
@@ -20,6 +20,7 @@ def create_task(session: Session, actor: AuthenticatedActor, task_type: str, inp
             return existing
     task = TaskRecord(id=uuid4(), task_type=task_type, owner_id=actor.user_id, owner_username=actor.username, input_data=validated.model_dump(mode="json"), idempotency_key=idempotency_key, status=TaskStatus.QUEUED)
     session.add(task)
+    add_task_log(session, task, "created")
     try:
         session.commit()
     except IntegrityError:

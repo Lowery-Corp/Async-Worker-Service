@@ -3,9 +3,8 @@ import re
 import uuid
 import tempfile
 import hashlib
-from datetime import datetime, timedelta
-from urllib.parse import urlencode
-from typing import Any
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any, Callable
 
 import pymupdf4llm
 import tiktoken
@@ -21,8 +20,6 @@ from repositories.minio import get_file_from_minio
 from repositories.embeddings import create_embeddings
 
 
-JOB_BATCH_SIZE = int(os.getenv("FILE_JOB_BATCH_SIZE", "10"))
-CLAIMABLE_STATUSES = ("pending")
 SCRAPPYS_SCRAPYARD_URL = os.getenv("SCRAPPYS_SCRAPYARD_URL", None)
 FILE_JOBS_PATH = os.getenv("FILE_JOBS_PATH", "/api/v1/file-jobs")
 FILES_PATH = os.getenv("FILES_PATH", "/api/v1/files")
@@ -55,38 +52,14 @@ def auth_headers(auth_token: str) -> dict[str, str]:
 ENCODING_NAME = "cl100k_base"
 CHUNK_SIZE = 800
 CHUNK_OVERLAP = 120
+MAX_DOCUMENT_BYTES = int(os.getenv("MAX_DOCUMENT_BYTES", str(50 * 1024 * 1024)))
+CHUNK_UPLOAD_WORKERS = max(1, min(16, int(os.getenv("CHUNK_UPLOAD_WORKERS", "4"))))
 
 
 def require_scrappyard_config() -> tuple[str, str]:
     if SCRAPPYS_SCRAPYARD_URL is None:
         raise RuntimeError("SCRAPPYS_SCRAPYARD_URL must be configured")
     return SCRAPPYS_SCRAPYARD_URL, FILE_JOBS_PATH
-
-
-def retrieve_jobs(auth_token: str) -> list[FileJob]:
-    scrappyard_url, file_jobs_path = require_scrappyard_config()
-    jobs: list[FileJob] = []
-    remaining = JOB_BATCH_SIZE
-
-    queued_at = datetime.now() - timedelta(minutes=10)
-
-    query = urlencode(
-        {
-            "status": CLAIMABLE_STATUSES,
-            "limit": remaining,
-            "offset": 0,
-            "queued_before": queued_at,
-            "add_file_data": True,
-        }
-    )
-    url = f"{join_url(scrappyard_url, file_jobs_path)}?{query}"
-    headers = auth_headers(auth_token)
-    payload: list[dict[str, Any]] = request_json(method="GET", url=url, headers=headers)[0]
-
-    jobs = [FileJob(**job) for job in payload]
-    remaining = JOB_BATCH_SIZE - len(jobs)
-
-    return jobs
 
 
 def retrieve_job(job_id: str, auth_token: str) -> FileJob:
@@ -216,6 +189,7 @@ def parse_file(
     job_file = get_file_from_minio(
         bucket_name=bucket_name,
         file_path=storage_key,
+        max_bytes=MAX_DOCUMENT_BYTES,
     )
 
     if not job_file.get("ok"):
@@ -319,11 +293,14 @@ def build_file_chunks(
     return file_chunks
 
 
-def push_chunks(new_chunks: list[FileChunkCreate], auth_token: str) -> dict[str, Any]:
+def push_chunks(
+    new_chunks: list[FileChunkCreate],
+    auth_token: str,
+    check_cancelled: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     scrappyard_url, _ = require_scrappyard_config()
-    skipped_conflicts = 0
 
-    for chunk in new_chunks:
+    def post_chunk(chunk: FileChunkCreate) -> bool:
         try:
             request_json(
                 method="POST",
@@ -334,7 +311,6 @@ def push_chunks(new_chunks: list[FileChunkCreate], auth_token: str) -> dict[str,
         except ApiRequestError as exc:
             if exc.status_code != 409:
                 raise
-            skipped_conflicts += 1
             logger.info(
                 "File chunk already exists; skipping duplicate create",
                 extra={
@@ -342,6 +318,16 @@ def push_chunks(new_chunks: list[FileChunkCreate], auth_token: str) -> dict[str,
                     "chunk_index": chunk.chunk_index,
                 },
             )
+            return True
+        return False
+
+    skipped_conflicts = 0
+    with ThreadPoolExecutor(max_workers=CHUNK_UPLOAD_WORKERS) as executor:
+        for offset in range(0, len(new_chunks), CHUNK_UPLOAD_WORKERS):
+            if check_cancelled is not None:
+                check_cancelled()
+            batch = new_chunks[offset:offset + CHUNK_UPLOAD_WORKERS]
+            skipped_conflicts += sum(executor.map(post_chunk, batch))
 
     created_count = len(new_chunks) - skipped_conflicts
     return {

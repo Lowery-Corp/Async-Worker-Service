@@ -1,9 +1,22 @@
 services:
+  migrate:
+    build: .
+    image: ${OFFLOAD_TASKS_IMAGE:-offload-tasks:local}
+    working_dir: /app
+    command: alembic upgrade head
+    volumes:
+      - ./:/app
+    env_file: [.env]
+    environment:
+      TASK_DATABASE_URL: postgresql+psycopg://offload:${TASK_DB_PASSWORD}@postgres:5432/offload_tasks
+    depends_on:
+      postgres: { condition: service_healthy }
+
   api:
     build: .
     image: ${OFFLOAD_TASKS_IMAGE:-offload-tasks:local}
     working_dir: /app
-    command: sh -c "alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port 8000 --reload"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
     volumes:
       - ./:/app
     env_file: [.env]
@@ -14,6 +27,7 @@ services:
     ports:
       - "8001:8000"
     depends_on:
+      migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       offload-task-broker: { condition: service_healthy }
     restart: always
@@ -29,6 +43,7 @@ services:
       CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
       CELERY_RESULT_BACKEND: rpc://
     depends_on:
+      migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       offload-task-broker: { condition: service_healthy }
     restart: always
@@ -44,6 +59,7 @@ services:
       CELERY_BROKER_URL: amqp://offload:${RABBITMQ_PASSWORD}@offload-task-broker:5672//
       CELERY_RESULT_BACKEND: rpc://
     depends_on:
+      migrate: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
       offload-task-broker: { condition: service_healthy }
     volumes: [celery-beat-data:/app/celerybeat]

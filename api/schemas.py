@@ -17,6 +17,7 @@ class TaskResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     task_id: UUID
     task_type: str
+    attempt_count: int
     status: str
     progress: ProgressResponse
     result: dict[str, Any] | None = None
@@ -30,6 +31,15 @@ class TaskTypeResponse(BaseModel):
     task_type: str
     description: str
     input_schema: dict[str, Any]
+
+
+class TaskLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    attempt: int
+    event: str
+    details: dict[str, Any]
+    created_at: datetime
 
 class Actor(BaseModel):
     user_id: str

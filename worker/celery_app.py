@@ -33,3 +33,5 @@ celery_app.conf.update(
         Queue("maintenance", Exchange("maintenance"), routing_key="maintenance"),
     ),
 )
+
+import worker.task_logging  # noqa: E402,F401 - register lifecycle signal handlers
