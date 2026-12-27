@@ -3,10 +3,11 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+import pymupdf
 
 from tasks.registered.document_processing import DocumentProcessInput, handle_document_process
 from tasks.file_tasks import mark_job_error, process_file_job, set_job_status, start_job
-from repositories.process_documents import build_file_chunks, push_chunks, update_file_status
+from repositories.process_documents import build_file_chunks, extract_pdf_to_markdown, push_chunks, update_file_status
 from schemas.file_chunk import FileChunkCreate
 from repositories.litellmProvider import create_local_embeddings
 from repositories.embeddings import create_embeddings
@@ -57,6 +58,35 @@ def test_document_handler_uses_shared_process_file_job(monkeypatch):
     assert context.events == [("step_started", {"step": "parse_file"})]
 
 
+def test_document_handler_marks_failed_file_and_job_when_processing_fails():
+    context = Context()
+    file_id, job_id = str(uuid4()), str(uuid4())
+    with (
+        patch("tasks.file_tasks.process_file_job", side_effect=ValueError("No extractable text")),
+        patch("tasks.file_tasks.mark_job_error") as mark_job,
+        patch("tasks.file_tasks.mark_file_error") as mark_file,
+    ):
+        with pytest.raises(ValueError, match="No extractable text"):
+            handle_document_process(
+                context,
+                DocumentProcessInput(
+                    file_id=file_id, storage_key="home/empty.pdf", user_id="owner",
+                    file_job_id=job_id, auth_token="session", embedding_model="qwen3-embedding-0.6b",
+                ),
+            )
+    mark_job.assert_called_once_with(job_id, "session")
+    mark_file.assert_called_once_with(file_id, "session")
+
+
+def test_markdown_extractor_reads_a_simple_text_pdf(tmp_path):
+    path = tmp_path / "text.pdf"
+    document = pymupdf.open()
+    document.new_page().insert_text((72, 72), "Scrappy processing check. Verification phrase: silver orchard 73. This document is used only for the production upload and chat test.")
+    document.save(path)
+    document.close()
+    assert "silver orchard 73" in extract_pdf_to_markdown(str(path))
+
+
 def test_process_file_job_uses_file_stages_and_api_job_statuses():
     file_id = uuid4()
     job_id = uuid4()
@@ -67,8 +97,8 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
         patch("tasks.file_tasks.retrieve_job", return_value=SimpleNamespace(status="pending")),
         patch("tasks.file_tasks.update_file_status", side_effect=lambda **kwargs: events.append(("file", kwargs["new_status"]))),
         patch("tasks.file_tasks.update_job_status", side_effect=lambda **kwargs: events.append(("job", kwargs["new_status"]))),
-        patch("tasks.file_tasks.parse_file", side_effect=lambda **kwargs: events.append(("parse", None)) or {"chunks": [], "token_count": 0}),
-        patch("tasks.file_tasks.build_file_chunks", side_effect=lambda **kwargs: events.append(("embed", kwargs["embedding_model"])) or []),
+        patch("tasks.file_tasks.parse_file", side_effect=lambda **kwargs: events.append(("parse", None)) or {"chunks": [{"content": "hello"}], "token_count": 1}),
+        patch("tasks.file_tasks.build_file_chunks", side_effect=lambda **kwargs: events.append(("embed", kwargs["embedding_model"])) or [SimpleNamespace(embedding=[0.1, 0.2])]),
         patch("tasks.file_tasks.push_chunks", return_value={"ok": True}),
     ):
         result = process_file_job(
@@ -82,9 +112,9 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
 
     assert result["final_status"] == "complete"
     assert result["embedding_model"] == "requested-model"
-    assert result["embedding_dimensions"] is None
-    assert result["chunk_count"] == 0
-    assert result["token_count"] == 0
+    assert result["embedding_dimensions"] == 2
+    assert result["chunk_count"] == 1
+    assert result["token_count"] == 1
     assert events == [
         ("job", "queued"),
         ("job", "running"),
@@ -97,6 +127,26 @@ def test_process_file_job_uses_file_stages_and_api_job_statuses():
         ("file", "complete"),
         ("job", "chunked"),
     ]
+
+
+def test_process_file_job_rejects_empty_text_before_embedding():
+    with (
+        patch("tasks.file_tasks.authenticate_token", return_value=SimpleNamespace(user_id="owner")),
+        patch("tasks.file_tasks.retrieve_job", return_value=SimpleNamespace(status="processing")),
+        patch("tasks.file_tasks.update_job_status"),
+        patch("tasks.file_tasks.update_file_status") as update_file,
+        patch("tasks.file_tasks.parse_file", return_value={"chunks": [], "token_count": 0}),
+        patch("tasks.file_tasks.build_file_chunks") as build,
+        patch("tasks.file_tasks.push_chunks") as push,
+    ):
+        with pytest.raises(ValueError, match="no extractable text"):
+            process_file_job(
+                file_id=uuid4(), file_job_id=uuid4(), bucket_name="user-owner-bucket",
+                storage_key="empty.pdf", auth_token="token", embedding_model="qwen3-embedding-0.6b",
+            )
+    build.assert_not_called()
+    push.assert_not_called()
+    assert "complete" not in [call.kwargs["new_status"] for call in update_file.call_args_list]
 
 
 def test_process_file_job_records_failed_step_without_private_inputs():

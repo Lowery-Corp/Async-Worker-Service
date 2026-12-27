@@ -213,6 +213,8 @@ def process_file_job(
     set_file_status(user_file_id=file_status_id, status="chunking", auth_token=auth_token, required=False)
     parsed_file = run_step("parse_file", lambda: parse_file(bucket_name=bucket_name, storage_key=storage_key))
     check_cancelled()
+    if not parsed_file.get("chunks"):
+        raise ValueError("Document contains no extractable text")
 
     set_file_status(
         user_file_id=file_status_id, status="embedding", auth_token=auth_token,

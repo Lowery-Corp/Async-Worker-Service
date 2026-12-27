@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import pymupdf4llm
+import pymupdf
 import tiktoken
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
@@ -135,7 +136,13 @@ def update_file_status(
 
 
 def extract_pdf_to_markdown(file_path: str) -> str:
-    return pymupdf4llm.to_markdown(file_path)
+    markdown = pymupdf4llm.to_markdown(file_path)
+    if markdown.strip():
+        return markdown
+    # The layout extractor can discard simple text PDFs with long lines.
+    # Keep the readable text when layout analysis returns an empty result.
+    with pymupdf.open(file_path) as document:
+        return "\n\n".join(page.get_text("text") for page in document)
 
 
 def normalize_chunk_text(text: str) -> str:
@@ -206,6 +213,9 @@ def parse_file(
         tmp_file.flush()
 
         markdown_text = extract_pdf_to_markdown(tmp_file.name)
+
+    if not markdown_text.strip():
+        raise ValueError("Document contains no extractable text")
 
     raw_chunks: list[str] = split_markdown(markdown_text)
 
