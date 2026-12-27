@@ -173,17 +173,19 @@ jobs:
           stage="image pull"
           pulled=0
           for attempt in 1 2 3; do
-            if pull_output=$(docker compose $COMPOSE_FILES pull api worker beat flower 2>&1); then
+            if pull_output=$(docker compose $COMPOSE_FILES pull --quiet api worker beat flower 2>&1); then
               pulled=1
               break
             fi
             sleep 5
           done
           if [ "$pulled" -ne 1 ]; then
-            printf '%s\n' "$pull_output" | tr '\r' '\n' | tail -n 12 |
+            printf '%s\n' "$pull_output" | tr '\r' '\n' | tail -n 3 |
               while IFS= read -r line; do
                 printf '::error title=Worker image pull::%s\n' "$line"
               done
+            docker_disk=$(df -Pk /var/lib/docker | awk 'NR==2 { print $4 " KB free, " $5 " used" }')
+            printf '::error title=Worker Docker disk::%s\n' "$docker_disk"
             exit 1
           fi
           stage="Compose start"
