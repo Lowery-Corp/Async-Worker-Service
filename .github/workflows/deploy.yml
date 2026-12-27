@@ -50,6 +50,14 @@ jobs:
           printf '::warning title=Worker Docker usage::%s\n' "$stats"
           printf '::warning title=Worker image inventory::%s\n' "${worker_images:-none}"
           printf '::warning title=Worker running images::%s\n' "${active_images:-none}"
+          api_container=$(docker ps --filter label=com.docker.compose.service=api --format '{{.Names}}' | grep 'offload' | head -n 1 || true)
+          if [ -n "$api_container" ]; then
+            api_logs=$(docker logs --since=20m "$api_container" 2>&1)
+            frames=$(printf '%s\n' "$api_logs" | grep -Eo 'File "/app/[^\"]+", line [0-9]+, in [^[:space:]]+' | tail -n 8 | paste -sd ';' - || true)
+            errors=$(printf '%s\n' "$api_logs" | grep -Eo '[A-Za-z_][A-Za-z0-9_.]*(Error|Exception):' | tail -n 5 | paste -sd ';' - || true)
+            printf '::warning title=Worker API exception locations::%s\n' "${frames:-none}"
+            printf '::warning title=Worker API exception classes::%s\n' "${errors:-none}"
+          fi
           REMOTE_SCRIPT
 
   validate:
