@@ -88,7 +88,6 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
-          ping: 100.92.3.100
 
       - name: Verify worker SSH reachability
         run: |
@@ -172,7 +171,21 @@ jobs:
           stage="Compose validation"
           docker compose $COMPOSE_FILES config --quiet
           stage="image pull"
-          docker compose $COMPOSE_FILES pull api worker beat flower
+          pulled=0
+          for attempt in 1 2 3; do
+            if pull_output=$(docker compose $COMPOSE_FILES pull api worker beat flower 2>&1); then
+              pulled=1
+              break
+            fi
+            sleep 5
+          done
+          if [ "$pulled" -ne 1 ]; then
+            printf '%s\n' "$pull_output" | tr '\r' '\n' | tail -n 12 |
+              while IFS= read -r line; do
+                printf '::error title=Worker image pull::%s\n' "$line"
+              done
+            exit 1
+          fi
           stage="Compose start"
           docker compose $COMPOSE_FILES up -d --no-build --remove-orphans
           stage="upstream connectivity"
