@@ -13,6 +13,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  diagnose-node:
+    runs-on: ubuntu-latest
+    environment: build and deploy
+    steps:
+      - name: Connect to worker node over Tailscale
+        uses: tailscale/github-action@v3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+
+      - name: Report Docker disk and worker images
+        env:
+          SERVER_USER: ${{ secrets.SERVER_USER }}
+          SERVER_SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          key_file="$RUNNER_TEMP/worker-diagnostic-key"
+          known_hosts="$RUNNER_TEMP/worker-diagnostic-known-hosts"
+          trap 'rm -f "$key_file" "$known_hosts"' EXIT
+          printf '%s\n' "$SERVER_SSH_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          ssh-keyscan -T 10 -H 100.92.3.100 > "$known_hosts"
+          ssh -4 -T -i "$key_file" \
+            -o UserKnownHostsFile="$known_hosts" \
+            -o StrictHostKeyChecking=yes \
+            -o ConnectTimeout=15 \
+            "${SERVER_USER}@100.92.3.100" bash -s <<'REMOTE_SCRIPT'
+          set -eu
+          free_kb=$(df -Pk /var/lib/docker | awk 'NR==2 { print $4 }')
+          stats=$(docker system df --format '{{.Type}}={{.Size}} (reclaimable {{.Reclaimable}})' | paste -sd ';' -)
+          worker_images=$(docker image ls --format '{{.Repository}}:{{.Tag}}={{.ID}} {{.Size}}' | grep 'offload-tasks:' | head -n 15 | paste -sd ';' - || true)
+          active_images=$(docker ps --format '{{.Image}}' | sort -u | paste -sd ';' -)
+          printf '::warning title=Worker free disk::%s KB\n' "$free_kb"
+          printf '::warning title=Worker Docker usage::%s\n' "$stats"
+          printf '::warning title=Worker image inventory::%s\n' "${worker_images:-none}"
+          printf '::warning title=Worker running images::%s\n' "${active_images:-none}"
+          REMOTE_SCRIPT
+
   validate:
     runs-on: ubuntu-latest
     environment: build and deploy
