@@ -88,6 +88,27 @@ jobs:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
           oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
           tags: tag:ci
+          ping: 100.92.3.100
+
+      - name: Verify worker SSH reachability
+        run: |
+          set -euo pipefail
+          tailscale ping --until-direct=false 100.92.3.100
+          timeout 10 bash -c '</dev/tcp/100.92.3.100/22'
+
+      - name: Prepare deployment directory
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: 100.92.3.100
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: 22
+          protocol: tcp4
+          timeout: 1m
+          script: |
+            set -eu
+            mkdir -p "$HOME/offload-tasks"
+            echo "Worker deployment directory is ready"
 
       - name: Copy Compose deployment file
         uses: appleboy/scp-action@v0.1.7
@@ -112,6 +133,8 @@ jobs:
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SERVER_SSH_KEY }}
           port: 22
+          protocol: tcp4
+          timeout: 1m
           envs: DOCKERHUB_USERNAME,DOCKERHUB_TOKEN,SERVER_USER,IMAGE_TAG
           script: |
             set -eu
@@ -130,4 +153,16 @@ jobs:
             docker compose $COMPOSE_FILES config --quiet
             docker compose $COMPOSE_FILES pull api worker beat flower
             docker compose $COMPOSE_FILES up -d --no-build --remove-orphans
+            echo "Checking worker-to-Scrappy and worker-to-Vaults connectivity"
+            docker compose $COMPOSE_FILES exec -T worker python -c 'import urllib.request; urllib.request.urlopen("http://100.101.118.49:8010/api/v1/health", timeout=10).close(); urllib.request.urlopen("http://100.97.236.10:8002/api/v1/health", timeout=10).close()'
+            for attempt in $(seq 1 30); do
+              if docker compose $COMPOSE_FILES exec -T api python -c 'import urllib.request; urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=10).close()'; then
+                break
+              fi
+              if [ "$attempt" -eq 30 ]; then
+                echo "Worker API did not become ready after 60 seconds" >&2
+                exit 1
+              fi
+              sleep 2
+            done
             docker compose $COMPOSE_FILES ps

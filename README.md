@@ -71,8 +71,11 @@ docker compose -f docker-compose.yaml -f docker-compose.deploy.yml up -d --no-bu
 ```
 
 The deploy override publishes the API on `100.92.3.100:8001` and RabbitMQ
-on `100.92.3.100:5672`. The deployment workflow copies both files and uses
-the commit tagged image built in CI.
+on `100.92.3.100:5672`. It pins production Vaults at `http://100.97.236.10:8002`
+and production Scrappy at `http://100.101.118.49:8010`, including the file,
+job, and chunk API paths. The deployment workflow verifies Tailscale and SSH,
+prepares the target directory, copies both Compose files, deploys the image
+built in CI, and checks container connectivity and API readiness.
 
 ## Existing document processing
 

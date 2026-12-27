@@ -6,6 +6,22 @@ services:
     command: uvicorn main:app --host 0.0.0.0 --port 8000
     volumes: !reset []
     ports: !override ["100.92.3.100:8001:8000"]
+    environment:
+      AUTH_API_URL: http://100.97.236.10:8002
+      AUTH_ME_PATH: /api/v1/auth/me
+      SCRAPPYS_SCRAPYARD_URL: http://100.101.118.49:8010
+      FILE_JOBS_PATH: /api/v1/data/jobs
+      FILES_PATH: /api/v1/data/file
+      FILE_CHUNKS_PATH: /api/v1/data/file-chunks
+
+  worker:
+    environment:
+      AUTH_API_URL: http://100.97.236.10:8002
+      AUTH_ME_PATH: /api/v1/auth/me
+      SCRAPPYS_SCRAPYARD_URL: http://100.101.118.49:8010
+      FILE_JOBS_PATH: /api/v1/data/jobs
+      FILES_PATH: /api/v1/data/file
+      FILE_CHUNKS_PATH: /api/v1/data/file-chunks
 
   offload-task-broker:
     ports: !override
